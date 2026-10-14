@@ -51,9 +51,9 @@ def load_template(name: str) -> str:
 def partition_filter(settings: Settings, start_param: str) -> str:
     """Partition-pruning predicate. Only fixed text plus a parameter name; values stay query parameters.
 
-    Ingestion-time partitioned exports are pruned via _PARTITIONTIME (rows land on or after their usage day,
-    so one day of margin before the start is enough; NULL covers rows still in the streaming buffer). Field-partitioned exports prune on usage_start_time,
-    which every template already filters on.
+    Ingestion-time partitioned exports are pruned via _PARTITIONTIME. Rows land on or after their usage day,
+    so one day of margin before the start is enough; NULL covers rows still in the streaming buffer.
+    Field-partitioned exports prune on usage_start_time, which every template already filters on.
     """
     if settings.partition_mode == "ingestion":
         return f"AND (_PARTITIONTIME >= TIMESTAMP_SUB(@{start_param}, INTERVAL 1 DAY) OR _PARTITIONTIME IS NULL)"
