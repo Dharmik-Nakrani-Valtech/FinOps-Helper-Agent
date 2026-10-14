@@ -7,6 +7,7 @@ SELECT
 FROM `{table}`
 WHERE usage_start_time >= @start_ts
   AND usage_start_time < @end_ts
+  {partition_filter}
 GROUP BY group_key, currency
 ORDER BY net_cost DESC
 LIMIT @row_limit

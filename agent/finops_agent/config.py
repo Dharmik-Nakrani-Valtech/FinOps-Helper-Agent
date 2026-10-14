@@ -16,6 +16,7 @@ TABLE_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]\.[A-Za-z0-9_]{1,100}\.[A-Z
 LOCATION_RE = re.compile(r"^(global|[a-z]+-[a-z]+[0-9](-[a-z])?)$")
 
 DEFAULT_MAX_BYTES_BILLED = 5 * 1024**3  # 5 GiB hard cap per query
+DEFAULT_MODEL = "gemini-2.5-flash"  # unverified default (VERIFY V15)
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,7 @@ class Settings:
     max_bytes_billed: int
     model: str
     recommender_locations: tuple[str, ...]
+    partition_mode: str  # "ingestion" (_PARTITIONTIME) or "usage_start_time" (field-partitioned export)
 
 
 _override: ContextVar[Settings | None] = ContextVar("finops_settings_override", default=None)
@@ -64,15 +66,24 @@ def make_settings(
         locations = tuple(x.strip() for x in raw.split(",") if x.strip())
     if not all(LOCATION_RE.match(x) for x in locations):
         raise ValueError("FINOPS_RECOMMENDER_LOCATIONS must be comma-separated GCP regions/zones")
+    partition_mode = os.environ.get("FINOPS_PARTITION_MODE", "ingestion")
+    if partition_mode not in {"ingestion", "usage_start_time"}:
+        raise ValueError("FINOPS_PARTITION_MODE must be 'ingestion' or 'usage_start_time'")
     return Settings(
         backend=backend,
         customer_project_id=project_id,
         customer_sa_email=sa_email,
         billing_table=billing_table,
         max_bytes_billed=int(os.environ.get("FINOPS_MAX_BYTES_BILLED", DEFAULT_MAX_BYTES_BILLED)),
-        model=os.environ.get("FINOPS_MODEL", "gemini-2.5-flash"),
+        model=model_name(),
         recommender_locations=locations,
+        partition_mode=partition_mode,
     )
+
+
+def model_name() -> str:
+    """Model id; independent of any customer config so the agent can be imported without it."""
+    return os.environ.get("FINOPS_MODEL", DEFAULT_MODEL)
 
 
 def backend_is_fake() -> bool:

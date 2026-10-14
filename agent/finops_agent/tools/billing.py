@@ -10,7 +10,7 @@ from google.cloud import bigquery
 from ..audit import mask_text
 from ..config import Settings, load_settings
 from ..models import CostRow, CostSummaryResult, CostTrendResult, TimeRange, ToolError, TrendRow
-from ._runner import load_template, run_query
+from ._runner import render_sql, run_query
 
 MAX_RANGE_DAYS = 92
 MAX_ROWS = 25
@@ -57,11 +57,6 @@ def _group_setup(group_by: str, label_key: str) -> tuple[str, list[bigquery.Scal
     return _GROUP_EXPRS[group_by], extra
 
 
-def _render(template: str, settings: Settings, group_expr: str) -> str:
-    # Only validated constants are substituted: the table (regex-checked config) and a fixed group expression.
-    return load_template(template).replace("{table}", settings.billing_table).replace("{group_expr}", group_expr)
-
-
 def _summarize(tool: str, start: date, end_excl: date, group_by: str, label_key: str, limit: int) -> dict[str, Any]:
     settings = load_settings()
     setup = _group_setup(group_by, label_key)
@@ -77,7 +72,7 @@ def _summarize(tool: str, start: date, end_excl: date, group_by: str, label_key:
     outcome = run_query(
         tool=tool,
         settings=settings,
-        sql=_render("cost_summary", settings, group_expr),
+        sql=render_sql("cost_summary", settings, "start_ts", group_expr),
         params=params,
         audit_params={"start": start, "end": end_excl, "group_by": group_by, "limit": limit},
     )
@@ -199,7 +194,7 @@ def get_cost_trend(group_by: str, window: str = "week_over_week", label_key: str
     outcome = run_query(
         tool="get_cost_trend",
         settings=settings,
-        sql=_render("cost_trend", settings, group_expr),
+        sql=render_sql("cost_trend", settings, "prev_start", group_expr),
         params=params,
         audit_params={"group_by": group_by, "window": window, "current_start": cur_start, "previous_start": prev_start},
     )

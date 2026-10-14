@@ -54,3 +54,9 @@ variable "github_repository" {
   type        = string
   default     = null
 }
+
+variable "recommender_locations" {
+  description = "Comma-separated zones/regions to query for recommendations."
+  type        = string
+  default     = ""
+}

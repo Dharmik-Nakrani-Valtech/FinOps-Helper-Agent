@@ -133,3 +133,49 @@ def test_audit_masks_billing_account_id_in_table_name():
 
     out = mask_text("demo-sandbox-0001.billing.gcp_billing_export_v1_AAAAAA_BBBBBB_CCCCCC")
     assert "AAAAAA" not in out and "demo-sandbox-0001" not in out and "gcp_billing_export_v1_***" in out
+
+
+def test_ingestion_partition_filter_is_default(bq):
+    billing.get_cost_summary("2026-09-01", "2026-09-30", "service")
+    sql, _ = _call(bq)
+    assert "_PARTITIONTIME >= TIMESTAMP_SUB(@start_ts, INTERVAL 1 DAY)" in sql and "_PARTITIONTIME IS NULL" in sql
+    assert "usage_start_time >= @start_ts" in sql  # still filtered by usage time for correctness
+
+
+def test_trend_partition_filter_uses_previous_window(bq):
+    bq.query.return_value.result.return_value = [
+        {"group_key": "A", "currency": "USD", "current_cost": 1.0, "previous_cost": 1.0}
+    ]
+    billing.get_cost_trend("service", "week_over_week")
+    sql, _ = _call(bq)
+    assert "_PARTITIONTIME >= TIMESTAMP_SUB(@prev_start, INTERVAL 1 DAY)" in sql
+
+
+def test_field_partitioned_mode_omits_partitiontime(bq, monkeypatch):
+    monkeypatch.setenv("FINOPS_PARTITION_MODE", "usage_start_time")
+    billing.get_cost_summary("2026-09-01", "2026-09-30", "service")
+    sql, _ = _call(bq)
+    assert "_PARTITIONTIME" not in sql and "usage_start_time >= @start_ts" in sql
+
+
+def test_invalid_partition_mode_rejected(monkeypatch):
+    import pytest as _pytest
+
+    from finops_agent.config import make_settings
+
+    monkeypatch.setenv("FINOPS_PARTITION_MODE", "bogus")
+    with _pytest.raises(ValueError):
+        make_settings("demo-sandbox-0001", "", "demo-sandbox-0001.billing.tbl")
+
+
+def test_agent_imports_without_customer_env(monkeypatch):
+    """Cloud Run sets FINOPS_BACKEND=bigquery but no per-customer variables; importing must not require them."""
+    import importlib
+
+    monkeypatch.setenv("FINOPS_BACKEND", "bigquery")
+    for var in ("FINOPS_CUSTOMER_PROJECT_ID", "FINOPS_CUSTOMER_SA_EMAIL", "FINOPS_BILLING_TABLE"):
+        monkeypatch.delenv(var, raising=False)
+    import finops_agent.agent as agent_module
+
+    importlib.reload(agent_module)
+    assert agent_module.root_agent.name == "finops_helper"

@@ -7,6 +7,7 @@ locals {
     "secretmanager.googleapis.com",
     "aiplatform.googleapis.com",
     "cloudresourcemanager.googleapis.com",
+    "cloudbuild.googleapis.com", # remote image builds when Docker is not available locally
   ]
 }
 
@@ -48,6 +49,25 @@ resource "google_secret_manager_secret" "django_secret_key" {
   }
 
   depends_on = [google_project_service.required]
+}
+
+# Password for the first web login. Container only: set the value out-of-band, never in Terraform.
+resource "google_secret_manager_secret" "admin_password" {
+  project   = var.project_id
+  secret_id = "${var.service_name}-admin-password"
+
+  replication {
+    auto {}
+  }
+
+  depends_on = [google_project_service.required]
+}
+
+resource "google_secret_manager_secret_iam_member" "platform_reads_admin_password" {
+  project   = var.project_id
+  secret_id = google_secret_manager_secret.admin_password.secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.platform.email}"
 }
 
 # Minimum roles for the platform SA.
@@ -127,6 +147,14 @@ resource "google_cloud_run_v2_service" "app" {
         value = var.vertex_ai_location
       }
       env {
+        name  = "FINOPS_RECOMMENDER_LOCATIONS"
+        value = var.recommender_locations
+      }
+      env {
+        name  = "DJANGO_SUPERUSER_USERNAME"
+        value = var.django_superuser_username
+      }
+      env {
         name = "DJANGO_SECRET_KEY"
         value_source {
           secret_key_ref {
@@ -135,10 +163,22 @@ resource "google_cloud_run_v2_service" "app" {
           }
         }
       }
+      env {
+        name = "DJANGO_SUPERUSER_PASSWORD"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.admin_password.secret_id
+            version = "latest"
+          }
+        }
+      }
     }
   }
 
-  depends_on = [google_secret_manager_secret_iam_member.platform_reads_secret_key]
+  depends_on = [
+    google_secret_manager_secret_iam_member.platform_reads_secret_key,
+    google_secret_manager_secret_iam_member.platform_reads_admin_password,
+  ]
 }
 
 # Never public: only explicitly listed principals may invoke.

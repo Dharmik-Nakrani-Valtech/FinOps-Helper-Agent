@@ -8,6 +8,7 @@ SELECT
 FROM `{table}`
 WHERE usage_start_time >= @prev_start
   AND usage_start_time < @cur_end
+  {partition_filter}
 GROUP BY group_key, currency
 ORDER BY current_cost - previous_cost DESC
 LIMIT @row_limit

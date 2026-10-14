@@ -66,15 +66,32 @@ variable "invoker_members" {
 }
 
 variable "allowed_hosts" {
-  description = "Value for DJANGO_ALLOWED_HOSTS (comma-separated). Use the Cloud Run hostname once known."
+  description = "Value for DJANGO_ALLOWED_HOSTS (comma-separated). localhost entries allow access through `gcloud run services proxy`."
   type        = string
-  default     = ".run.app"
+  default     = ".run.app,localhost,127.0.0.1"
 }
 
 variable "csrf_trusted_origins" {
-  description = "Value for DJANGO_CSRF_TRUSTED_ORIGINS (comma-separated, with scheme), e.g. https://<service>-<hash>.<region>.run.app."
+  description = "Value for DJANGO_CSRF_TRUSTED_ORIGINS (comma-separated, with scheme). Default covers `gcloud run services proxy` on port 8080."
+  type        = string
+  default     = "http://localhost:8080,http://127.0.0.1:8080"
+}
+
+variable "recommender_locations" {
+  description = "Comma-separated zones/regions to query for recommendations (FINOPS_RECOMMENDER_LOCATIONS)."
   type        = string
   default     = ""
+}
+
+variable "django_superuser_username" {
+  description = "Username of the first web login; its password is read from the admin-password secret."
+  type        = string
+  default     = "admin"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_.-]{3,30}$", var.django_superuser_username))
+    error_message = "django_superuser_username must be 3-30 chars: letters, digits, _ . -"
+  }
 }
 
 variable "vertex_ai_location" {

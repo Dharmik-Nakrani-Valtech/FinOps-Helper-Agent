@@ -29,6 +29,8 @@ module "platform" {
   region          = var.platform_region
   invoker_members = var.invoker_members
 
+  recommender_locations = var.recommender_locations
+
   enable_github_wif = var.enable_github_wif
   github_repository = var.github_repository
 }

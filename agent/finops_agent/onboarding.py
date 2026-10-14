@@ -14,7 +14,7 @@ from google.cloud import bigquery
 from .audit import log_tool_call
 from .auth import get_impersonated_credentials
 from .config import Settings
-from .tools._runner import get_client, load_template
+from .tools._runner import get_client, render_sql
 
 
 def check_connectivity(settings: Settings) -> dict[str, Any]:
@@ -49,7 +49,7 @@ def check_connectivity(settings: Settings) -> dict[str, Any]:
 
     try:  # step 2: dry-run (no bytes billed) against the billing export with a partition filter
         end = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-        sql = load_template("connectivity_check").replace("{table}", settings.billing_table)
+        sql = render_sql("connectivity_check", settings, "start_ts")
         cfg = bigquery.QueryJobConfig(
             dry_run=True,
             use_query_cache=False,
