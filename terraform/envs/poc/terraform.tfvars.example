@@ -1,0 +1,3 @@
+customer_project_id       = "<CUSTOMER_PROJECT_ID>"
+platform_sa_email         = "<PLATFORM_SA_EMAIL>"
+billing_export_dataset_id = "<BILLING_EXPORT_DATASET>"
