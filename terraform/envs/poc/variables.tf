@@ -42,3 +42,15 @@ variable "invoker_members" {
   type        = set(string)
   default     = []
 }
+
+variable "enable_github_wif" {
+  description = "Create WIF resources for GitHub Actions image publishing."
+  type        = bool
+  default     = false
+}
+
+variable "github_repository" {
+  description = "GitHub <owner>/<repo> allowed to publish images."
+  type        = string
+  default     = null
+}

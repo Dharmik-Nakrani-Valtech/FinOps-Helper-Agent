@@ -28,6 +28,9 @@ module "platform" {
   project_id      = var.platform_project_id
   region          = var.platform_region
   invoker_members = var.invoker_members
+
+  enable_github_wif = var.enable_github_wif
+  github_repository = var.github_repository
 }
 
 module "customer_onboarding" {
@@ -45,4 +48,12 @@ output "readonly_sa_email" {
 
 output "service_url" {
   value = var.deploy_platform ? module.platform[0].service_url : null
+}
+
+output "github_wif_provider" {
+  value = var.deploy_platform ? module.platform[0].github_wif_provider : null
+}
+
+output "github_deployer_sa_email" {
+  value = var.deploy_platform ? module.platform[0].github_deployer_sa_email : null
 }

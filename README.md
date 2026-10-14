@@ -49,5 +49,20 @@ Open http://127.0.0.1:8000, sign in, and chat. The chat needs Gemini access (ADK
 - `POST /api/chat` `{message}` (max 1000 chars): returns `{answer, sources[]}`.
 - Deploy: `terraform/modules/platform` (Cloud Run, Artifact Registry, platform SA); image push is automated in Phase 5.
 
+## CI/CD
+- `ci.yml` (PRs and main): ruff, mypy, pytest, `terraform fmt/validate`, tflint, Docker build (no push), gitleaks over full history.
+- `publish-image.yml` (main): pushes to Artifact Registry via Workload Identity Federation (repo variables `WIF_PROVIDER`, `WIF_SERVICE_ACCOUNT`, `AR_REPOSITORY`; no keys or secrets). Pull requests can never push. All actions are pinned to commit SHAs. See `docs/RUNBOOK.md`.
+
+## Demo script (sandbox project)
+1. Follow `terraform/modules/customer_onboarding/README.md`: enable billing export to a sandbox dataset, apply the module, note the read-only SA email.
+2. Set `FINOPS_BACKEND=bigquery`, `FINOPS_CUSTOMER_PROJECT_ID`, `FINOPS_CUSTOMER_SA_EMAIL`, `FINOPS_BILLING_TABLE`, `FINOPS_RECOMMENDER_LOCATIONS`; run the web app (above) and sign in.
+3. Click **Connect** (or `POST /api/onboard`): expect "Impersonation and dry-run query succeeded".
+4. Ask each question and check that the answer ends with a Source (data source + time range):
+   - "Top 5 cost drivers last month?"
+   - "Which projects grew the most week over week?"
+   - "Show idle VMs/disks/IPs and estimated savings."
+5. Inspect the `finops.audit` log lines: tool, masked params, row count, bytes billed, latency.
+Use `FINOPS_BACKEND=fake` to rehearse the flow with synthetic data. Live results have not been verified yet; see `docs/ASSUMPTIONS.md`.
+
 ## Layout
 See `terraform/modules/customer_onboarding/README.md` for the onboarding checklist and `docs/ASSUMPTIONS.md` for VERIFY items.

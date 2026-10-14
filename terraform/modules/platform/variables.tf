@@ -93,3 +93,31 @@ variable "max_instances" {
     error_message = "max_instances must be between 1 and 10."
   }
 }
+
+variable "enable_github_wif" {
+  description = "Create a Workload Identity Federation pool/provider and deployer SA so GitHub Actions can push images without keys."
+  type        = bool
+  default     = false
+}
+
+variable "github_repository" {
+  description = "GitHub repository allowed to authenticate, as <owner>/<repo>. Required when enable_github_wif = true."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.github_repository == null || can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", var.github_repository))
+    error_message = "github_repository must look like <owner>/<repo>."
+  }
+}
+
+variable "github_allowed_ref" {
+  description = "Only workflows running on this git ref may authenticate (so pull requests cannot push images)."
+  type        = string
+  default     = "refs/heads/main"
+
+  validation {
+    condition     = can(regex("^refs/(heads|tags)/[A-Za-z0-9_./-]+$", var.github_allowed_ref))
+    error_message = "github_allowed_ref must look like refs/heads/main."
+  }
+}

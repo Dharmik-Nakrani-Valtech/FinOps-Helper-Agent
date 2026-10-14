@@ -151,3 +151,68 @@ resource "google_cloud_run_v2_service_iam_member" "invokers" {
   role     = "roles/run.invoker"
   member   = each.value
 }
+
+# --- GitHub Actions -> Artifact Registry via Workload Identity Federation (no keys) ---
+
+locals {
+  wif_enabled = var.enable_github_wif && var.github_repository != null
+}
+
+resource "google_iam_workload_identity_pool" "github" {
+  count = local.wif_enabled ? 1 : 0
+
+  project                   = var.project_id
+  workload_identity_pool_id = "${var.service_name}-github"
+  display_name              = "GitHub Actions"
+
+  depends_on = [google_project_service.required]
+}
+
+resource "google_iam_workload_identity_pool_provider" "github" {
+  count = local.wif_enabled ? 1 : 0
+
+  project                            = var.project_id
+  workload_identity_pool_id          = google_iam_workload_identity_pool.github[0].workload_identity_pool_id
+  workload_identity_pool_provider_id = "github-oidc"
+  display_name                       = "GitHub OIDC"
+
+  attribute_mapping = {
+    "google.subject"       = "assertion.sub"
+    "attribute.repository" = "assertion.repository"
+    "attribute.ref"        = "assertion.ref"
+  }
+
+  # Hard gate: only this repository, only this ref.
+  attribute_condition = "assertion.repository == \"${var.github_repository}\" && assertion.ref == \"${var.github_allowed_ref}\""
+
+  oidc {
+    issuer_uri = "https://token.actions.githubusercontent.com"
+  }
+}
+
+resource "google_service_account" "deployer" {
+  count = local.wif_enabled ? 1 : 0
+
+  project      = var.project_id
+  account_id   = "${var.service_name}-gh-push"
+  display_name = "GitHub Actions image publisher"
+  description  = "Impersonated by GitHub Actions via WIF; can only push to the Artifact Registry repo."
+}
+
+resource "google_service_account_iam_member" "github_wif" {
+  count = local.wif_enabled ? 1 : 0
+
+  service_account_id = google_service_account.deployer[0].name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github[0].name}/attribute.repository/${var.github_repository}"
+}
+
+resource "google_artifact_registry_repository_iam_member" "deployer_writer" {
+  count = local.wif_enabled ? 1 : 0
+
+  project    = var.project_id
+  location   = var.region
+  repository = google_artifact_registry_repository.images.repository_id
+  role       = "roles/artifactregistry.writer"
+  member     = "serviceAccount:${google_service_account.deployer[0].email}"
+}

@@ -43,6 +43,14 @@ Permissions confirmed in the Compute docs for idle disk/IP: `recommender.compute
 - `mypy` covers `agent/` only; `web/` is checked by ruff and tests.
 - The poc env takes `platform_sa_email` as an input; on first run apply the platform module first (`deploy_platform = true`) and then pass its `platform_sa_email` output.
 
+## Phase 5: CI/CD
+- **V18** Workflows were validated only as YAML (parse + all actions SHA-pinned); they have NOT run on GitHub, and actionlint was not available. First CI run is the real test.
+- **V19** Action pins: checkout v7.0.1, setup-python v7.0.0, setup-terraform v4.0.1, setup-tflint v6.3.2, setup-buildx v4.4.1, build-push v7.4.0, login-action v4.6.0, google-github-actions/auth v3.0.0. SHAs were read from the upstream tags via `git ls-remote` on 2026-10-14; inputs (for example `token_format`, `workload_identity_provider`) are from memory.
+- **V20** gitleaks is installed as a CLI (v8.30.1) with a checksum from the same release, because `gitleaks-action` needs a license for organization repos. Release asset names (`gitleaks_<v>_linux_x64.tar.gz`, `..._checksums.txt`) were not downloaded to confirm. A local regex scan for common key patterns found nothing, but gitleaks itself was NOT run locally.
+- **V21** WIF provider `attribute_condition` (repo + ref) and the `principalSet` member format follow Google's documented pattern from memory; unapplied.
+- CI does not deploy to Cloud Run; it only publishes the image. Updating the service is a manual `terraform apply` (known limitation).
+- `tflint` runs only the built-in terraform ruleset (no Google ruleset).
+
 ## Design notes
 - The only values substituted into SQL are the validated billing table name and fixed `group_by` expressions. Everything user-controlled (dates, limits, label key) is a query parameter.
 - Citations show the billing table with the project ID masked.
