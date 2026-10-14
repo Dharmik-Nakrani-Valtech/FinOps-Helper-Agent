@@ -1,3 +1,10 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = []  # dependency manifest only; the app is run from source (see Dockerfile)
+
 [project]
 name = "finops-helper"
 version = "0.1.0"
@@ -6,15 +13,22 @@ requires-python = ">=3.12"
 dependencies = [
     "google-adk>=2.0",
     "google-cloud-bigquery>=3.25",
+    "google-cloud-recommender>=2.15",
+    "google-cloud-asset>=3.26",
     "pydantic>=2.7",
+    "django>=5.1",
+    "djangorestframework>=3.15",
+    "gunicorn>=22",
+    "whitenoise>=6.7",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.5", "mypy>=1.10"]
+dev = ["pytest>=8", "pytest-django>=4.8", "ruff>=0.5", "mypy>=1.10"]
 
 [tool.pytest.ini_options]
-pythonpath = ["agent"]
+pythonpath = ["agent", "web"]
 testpaths = ["tests"]
+DJANGO_SETTINGS_MODULE = "config.test_settings"
 
 [tool.ruff]
 line-length = 120

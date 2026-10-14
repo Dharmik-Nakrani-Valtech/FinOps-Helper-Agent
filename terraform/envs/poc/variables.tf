@@ -4,7 +4,7 @@ variable "customer_project_id" {
 }
 
 variable "platform_sa_email" {
-  description = "Platform service account email."
+  description = "Platform service account email (output platform_sa_email of the platform module)."
   type        = string
 }
 
@@ -17,4 +17,28 @@ variable "billing_export_project_id" {
 variable "billing_export_dataset_id" {
   description = "Billing export dataset ID."
   type        = string
+}
+
+variable "deploy_platform" {
+  description = "Also deploy the platform module (Cloud Run, Artifact Registry, platform SA)."
+  type        = bool
+  default     = false
+}
+
+variable "platform_project_id" {
+  description = "Platform project ID (used when deploy_platform = true)."
+  type        = string
+  default     = "placeholder-platform-0001"
+}
+
+variable "platform_region" {
+  description = "Platform region."
+  type        = string
+  default     = "europe-west1"
+}
+
+variable "invoker_members" {
+  description = "Principals allowed to invoke Cloud Run (never public)."
+  type        = set(string)
+  default     = []
 }

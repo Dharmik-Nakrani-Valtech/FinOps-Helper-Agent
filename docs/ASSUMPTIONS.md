@@ -30,6 +30,19 @@ Permissions confirmed in the Compute docs for idle disk/IP: `recommender.compute
 - **V14** Asset `searchAllResources` query syntax (`labels.key=value`, `labels.key:*`) and the `asset_types` strings; Asset Inventory is eventually consistent. Required role `roles/cloudasset.viewer` assumed to suffice for `searchAllResources`.
 - Cost projections can lag, differ from invoice amounts, and cover only the resources Google analyses; they are estimates.
 
+## Phase 4: web, Docker, platform
+- **V15** Gemini via Vertex AI on Cloud Run: env `GOOGLE_GENAI_USE_VERTEXAI=TRUE`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` and `roles/aiplatform.user` follow ADK/Gen AI SDK conventions from memory; not verified. The model id and its availability in `vertex_ai_location` (default `global`) are also unverified.
+- **V16** ADK `Runner(agent, app_name, session_service)` + `run_async(user_id, session_id, new_message)` usage in `web/chat/agent_client.py` is unit-tested only for source extraction; a real model round trip has NOT been run.
+- **V17** Cloud Run v2 resource arguments (`deletion_protection`, secret env refs) validated by `terraform validate`/plan only.
+- Dockerfile, docker-compose and the entrypoint were NOT built or run (Docker is not installed on the dev machine); CI in Phase 5 is the first build.
+- Auth is Django session login + CSRF (DRF `SessionAuthentication`); the PoC has no signup. Users live in ephemeral SQLite (`/tmp`) and are lost on instance restart; the first user is bootstrapped from `DJANGO_SUPERUSER_*` env vars (password from Secret Manager). Replace with IAP/SSO or Cloud SQL before any real use.
+- Rate limits (20 chat/min, 5 onboard/min per user) use a per-instance in-memory cache, so they are per Cloud Run instance, not global.
+- Onboarding config (project ID, SA email, table) is kept in the signed session cookie: not secret, but visible to the user's browser.
+- In-memory ADK sessions are lost on restart and not shared across instances/workers; chat history is best-effort.
+- The Cloud Run service is never public (public invokers are rejected by variable validation); the invoker list is explicit. Browser access to a private service needs IAP or an authenticated proxy: untested here.
+- `mypy` covers `agent/` only; `web/` is checked by ruff and tests.
+- The poc env takes `platform_sa_email` as an input; on first run apply the platform module first (`deploy_platform = true`) and then pass its `platform_sa_email` output.
+
 ## Design notes
 - The only values substituted into SQL are the validated billing table name and fixed `group_by` expressions. Everything user-controlled (dates, limits, label key) is a query parameter.
 - Citations show the billing table with the project ID masked.

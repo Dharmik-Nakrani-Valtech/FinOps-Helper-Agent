@@ -1,16 +1,18 @@
-"""Runtime settings loaded from environment variables (see .env.example)."""
+"""Runtime settings: environment defaults plus a per-request override (multi-customer web use)."""
 
 from __future__ import annotations
 
 import os
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 PROJECT_ID_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
 SA_EMAIL_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$")
 # <project>.<dataset>.<table>; the only identifier ever substituted into SQL, so it is strictly validated.
 TABLE_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]\.[A-Za-z0-9_]{1,100}\.[A-Za-z0-9_]{1,100}$")
-
 LOCATION_RE = re.compile(r"^(global|[a-z]+-[a-z]+[0-9](-[a-z])?)$")
 
 DEFAULT_MAX_BYTES_BILLED = 5 * 1024**3  # 5 GiB hard cap per query
@@ -27,35 +29,68 @@ class Settings:
     recommender_locations: tuple[str, ...]
 
 
-def load_settings() -> Settings:
+_override: ContextVar[Settings | None] = ContextVar("finops_settings_override", default=None)
+
+
+@contextmanager
+def use_settings(settings: Settings) -> Iterator[None]:
+    """Make load_settings() return `settings` inside the block (per request/task)."""
+    token = _override.set(settings)
+    try:
+        yield
+    finally:
+        _override.reset(token)
+
+
+def make_settings(
+    project_id: str,
+    sa_email: str,
+    billing_table: str,
+    locations: tuple[str, ...] | None = None,
+) -> Settings:
+    """Validate and build Settings for one customer; backend/limits/model come from the environment."""
     backend = os.environ.get("FINOPS_BACKEND", "fake")
     if backend not in {"bigquery", "fake"}:
         raise ValueError("FINOPS_BACKEND must be 'bigquery' or 'fake'")
-    if backend == "fake":
-        project = os.environ.get("FINOPS_CUSTOMER_PROJECT_ID", "fake-project-0001")
-        sa = os.environ.get("FINOPS_CUSTOMER_SA_EMAIL", "")
-        table = os.environ.get("FINOPS_BILLING_TABLE", "fake-project-0001.billing.gcp_billing_export_v1_fake")
-    else:
-        project = os.environ["FINOPS_CUSTOMER_PROJECT_ID"]
-        sa = os.environ["FINOPS_CUSTOMER_SA_EMAIL"]
-        table = os.environ["FINOPS_BILLING_TABLE"]
-        if not SA_EMAIL_RE.match(sa):
-            raise ValueError("FINOPS_CUSTOMER_SA_EMAIL is not a valid service account email")
-    if not PROJECT_ID_RE.match(project):
-        raise ValueError("FINOPS_CUSTOMER_PROJECT_ID is not a valid project ID")
-    if not TABLE_RE.match(table):
-        raise ValueError("FINOPS_BILLING_TABLE must look like <project>.<dataset>.<table>")
-    default_locs = "us-central1-a,us-central1" if backend == "fake" else ""
-    raw_locs = os.environ.get("FINOPS_RECOMMENDER_LOCATIONS", default_locs)
-    locations = tuple(x.strip() for x in raw_locs.split(",") if x.strip())
+    if not PROJECT_ID_RE.match(project_id):
+        raise ValueError("project ID is not valid")
+    if not TABLE_RE.match(billing_table):
+        raise ValueError("billing table must look like <project>.<dataset>.<table>")
+    if backend == "bigquery" and not SA_EMAIL_RE.match(sa_email):
+        raise ValueError("service account email is not valid")
+    if locations is None:
+        default_locs = "us-central1-a,us-central1" if backend == "fake" else ""
+        raw = os.environ.get("FINOPS_RECOMMENDER_LOCATIONS", default_locs)
+        locations = tuple(x.strip() for x in raw.split(",") if x.strip())
     if not all(LOCATION_RE.match(x) for x in locations):
         raise ValueError("FINOPS_RECOMMENDER_LOCATIONS must be comma-separated GCP regions/zones")
     return Settings(
         backend=backend,
-        customer_project_id=project,
-        customer_sa_email=sa,
-        billing_table=table,
+        customer_project_id=project_id,
+        customer_sa_email=sa_email,
+        billing_table=billing_table,
         max_bytes_billed=int(os.environ.get("FINOPS_MAX_BYTES_BILLED", DEFAULT_MAX_BYTES_BILLED)),
         model=os.environ.get("FINOPS_MODEL", "gemini-2.5-flash"),
         recommender_locations=locations,
+    )
+
+
+def backend_is_fake() -> bool:
+    return os.environ.get("FINOPS_BACKEND", "fake") == "fake"
+
+
+def load_settings() -> Settings:
+    override = _override.get()
+    if override is not None:
+        return override
+    if backend_is_fake():
+        return make_settings(
+            os.environ.get("FINOPS_CUSTOMER_PROJECT_ID", "fake-project-0001"),
+            os.environ.get("FINOPS_CUSTOMER_SA_EMAIL", ""),
+            os.environ.get("FINOPS_BILLING_TABLE", "fake-project-0001.billing.gcp_billing_export_v1_fake"),
+        )
+    return make_settings(
+        os.environ["FINOPS_CUSTOMER_PROJECT_ID"],
+        os.environ["FINOPS_CUSTOMER_SA_EMAIL"],
+        os.environ["FINOPS_BILLING_TABLE"],
     )

@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>FinOps Helper - Sign in</title></head>
+<body style="font-family:sans-serif;max-width:24rem;margin:4rem auto">
+  <h1>FinOps Helper</h1>
+  <form method="post">{% csrf_token %}
+    {{ form.as_p }}
+    <button type="submit">Sign in</button>
+  </form>
+</body>
+</html>

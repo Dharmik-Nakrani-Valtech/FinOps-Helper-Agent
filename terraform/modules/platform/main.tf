@@ -1,0 +1,153 @@
+locals {
+  required_apis = [
+    "run.googleapis.com",
+    "artifactregistry.googleapis.com",
+    "iam.googleapis.com",
+    "iamcredentials.googleapis.com",
+    "secretmanager.googleapis.com",
+    "aiplatform.googleapis.com",
+    "cloudresourcemanager.googleapis.com",
+  ]
+}
+
+resource "google_project_service" "required" {
+  for_each = var.enable_apis ? toset(local.required_apis) : toset([])
+
+  project            = var.project_id
+  service            = each.value
+  disable_on_destroy = false
+}
+
+resource "google_service_account" "platform" {
+  project      = var.project_id
+  account_id   = var.platform_sa_account_id
+  display_name = "FinOps Helper platform"
+  description  = "Runs the web/agent; impersonates per-customer read-only SAs. No keys."
+
+  depends_on = [google_project_service.required]
+}
+
+resource "google_artifact_registry_repository" "images" {
+  project       = var.project_id
+  location      = var.region
+  repository_id = var.repository_id
+  format        = "DOCKER"
+  description   = "FinOps Helper container images"
+
+  depends_on = [google_project_service.required]
+}
+
+# Django secret key: the secret container is managed here; the VALUE is added out-of-band
+# (gcloud secrets versions add) so it never enters Terraform state or the repo.
+resource "google_secret_manager_secret" "django_secret_key" {
+  project   = var.project_id
+  secret_id = "${var.service_name}-django-secret-key"
+
+  replication {
+    auto {}
+  }
+
+  depends_on = [google_project_service.required]
+}
+
+# Minimum roles for the platform SA.
+resource "google_project_iam_member" "vertex_user" {
+  project = var.project_id
+  role    = "roles/aiplatform.user"
+  member  = "serviceAccount:${google_service_account.platform.email}"
+}
+
+resource "google_project_iam_member" "log_writer" {
+  project = var.project_id
+  role    = "roles/logging.logWriter"
+  member  = "serviceAccount:${google_service_account.platform.email}"
+}
+
+resource "google_secret_manager_secret_iam_member" "platform_reads_secret_key" {
+  project   = var.project_id
+  secret_id = google_secret_manager_secret.django_secret_key.secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.platform.email}"
+}
+
+# The platform SA needs tokenCreator ONLY on each customer read-only SA (granted by the
+# customer_onboarding module), never project-wide.
+
+resource "google_cloud_run_v2_service" "app" {
+  project             = var.project_id
+  location            = var.region
+  name                = var.service_name
+  ingress             = "INGRESS_TRAFFIC_ALL"
+  deletion_protection = false
+
+  template {
+    service_account = google_service_account.platform.email
+
+    scaling {
+      min_instance_count = 0
+      max_instance_count = var.max_instances
+    }
+
+    containers {
+      image = var.image
+
+      ports {
+        container_port = 8080
+      }
+
+      resources {
+        limits = {
+          cpu    = "1"
+          memory = "1Gi"
+        }
+      }
+
+      env {
+        name  = "FINOPS_BACKEND"
+        value = "bigquery"
+      }
+      env {
+        name  = "DJANGO_ALLOWED_HOSTS"
+        value = var.allowed_hosts
+      }
+      env {
+        name  = "DJANGO_CSRF_TRUSTED_ORIGINS"
+        value = var.csrf_trusted_origins
+      }
+      env {
+        name  = "GOOGLE_GENAI_USE_VERTEXAI"
+        value = "TRUE"
+      }
+      env {
+        name  = "GOOGLE_CLOUD_PROJECT"
+        value = var.project_id
+      }
+      env {
+        name  = "GOOGLE_CLOUD_LOCATION"
+        value = var.vertex_ai_location
+      }
+      env {
+        name = "DJANGO_SECRET_KEY"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.django_secret_key.secret_id
+            version = "latest"
+          }
+        }
+      }
+    }
+  }
+
+  depends_on = [google_secret_manager_secret_iam_member.platform_reads_secret_key]
+}
+
+# Never public: only explicitly listed principals may invoke.
+resource "google_cloud_run_v2_service_iam_member" "invokers" {
+  for_each = var.invoker_members
+
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_service.app.name
+  role     = "roles/run.invoker"
+  member   = each.value
+}

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>FinOps Helper</title>
+  <style>
+    body{font-family:sans-serif;max-width:48rem;margin:2rem auto;padding:0 1rem}
+    #log div{margin:.5rem 0;padding:.5rem;border-radius:.3rem;white-space:pre-wrap}
+    .user{background:#eef}.bot{background:#efe}.err{background:#fee}
+    .src{font-size:.8rem;color:#555}
+    fieldset{margin-bottom:1rem}
+  </style>
+</head>
+<body>
+  <h1>FinOps Helper</h1>
+  <form method="post" action="{% url 'logout' %}" style="float:right">{% csrf_token %}<button>Sign out</button></form>
+
+  <fieldset id="onboard">
+    <legend>Customer {% if onboarded %}(connected){% else %}(not connected){% endif %}</legend>
+    <input id="project" placeholder="customer project ID" maxlength="30">
+    <input id="sa" placeholder="read-only SA email" maxlength="100">
+    <input id="table" placeholder="project.dataset.table" maxlength="250">
+    <button id="connect">Connect</button>
+    <div id="onboard-msg" class="src"></div>
+  </fieldset>
+
+  <div id="log"></div>
+  <form id="chat-form">
+    <input id="msg" maxlength="1000" style="width:80%" placeholder="Top 5 cost drivers last month?" autocomplete="off">
+    <button>Ask</button>
+  </form>
+
+  <script>
+    const csrf = "{{ csrf_token }}";
+    const log = document.getElementById("log");
+    function add(cls, text) {
+      const d = document.createElement("div");
+      d.className = cls;
+      d.textContent = text;   // textContent: never render model/tool output as HTML
+      log.appendChild(d);
+      return d;
+    }
+    async function post(url, body) {
+      const r = await fetch(url, {method: "POST", credentials: "same-origin",
+        headers: {"Content-Type": "application/json", "X-CSRFToken": csrf}, body: JSON.stringify(body)});
+      return {status: r.status, data: await r.json().catch(() => ({}))};
+    }
+    document.getElementById("connect").onclick = async () => {
+      const {data} = await post("/api/onboard", {
+        project_id: document.getElementById("project").value,
+        sa_email: document.getElementById("sa").value,
+        billing_table: document.getElementById("table").value});
+      document.getElementById("onboard-msg").textContent = data.message || JSON.stringify(data);
+    };
+    document.getElementById("chat-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const input = document.getElementById("msg");
+      const message = input.value.trim();
+      if (!message) return;
+      add("user", message); input.value = "";
+      const {status, data} = await post("/api/chat", {message});
+      if (status !== 200) { add("err", data.message || data.detail || "Request failed (" + status + ")"); return; }
+      const d = add("bot", data.answer || data.text);
+      if (data.sources && data.sources.length) {
+        const s = document.createElement("div");
+        s.className = "src";
+        s.textContent = "Sources: " + data.sources.map(x => JSON.stringify(x)).join(" | ");
+        d.appendChild(s);
+      }
+    };
+  </script>
+</body>
+</html>

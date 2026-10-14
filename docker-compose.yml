@@ -1,0 +1,18 @@
+services:
+  web:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      DJANGO_DEBUG: "1"
+      FINOPS_BACKEND: "fake" # switch to "bigquery" and set the FINOPS_* variables from README for a sandbox
+      DJANGO_SUPERUSER_USERNAME: "dev"
+      DJANGO_SUPERUSER_PASSWORD: "${DEV_PASSWORD:?set DEV_PASSWORD in your shell for local login}"
+    env_file:
+      - path: .env
+        required: false
+    # No key files are mounted. For real GCP access locally, use an ADC login on the host instead of a key:
+    # mount only the ADC file read-only (see README) rather than a service account key.
+    read_only: true
+    tmpfs:
+      - /tmp

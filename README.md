@@ -33,5 +33,21 @@ Environment variables (placeholders; never commit real values):
 
 Locally, run `gcloud auth application-default login` as a user granted tokenCreator on the read-only SA. No key files.
 
+### Run the web app locally (fake backend)
+
+```powershell
+$env:DJANGO_DEBUG = "1"; $env:FINOPS_BACKEND = "fake"
+cd web
+..\.venv\Scripts\python manage.py migrate
+..\.venv\Scripts\python manage.py createsuperuser   # local user for the login page
+$env:PYTHONPATH = "..\agent"; ..\.venv\Scripts\python manage.py runserver
+```
+Open http://127.0.0.1:8000, sign in, and chat. The chat needs Gemini access (ADK docs); `POST /api/onboard` and `POST /api/chat` require login and the CSRF token. With `docker compose up --build` (needs `DEV_PASSWORD` in your shell) the same app runs on :8080.
+
+### API
+- `POST /api/onboard` `{project_id, sa_email, billing_table}`: impersonates the SA and runs a dry-run query; stores nothing secret.
+- `POST /api/chat` `{message}` (max 1000 chars): returns `{answer, sources[]}`.
+- Deploy: `terraform/modules/platform` (Cloud Run, Artifact Registry, platform SA); image push is automated in Phase 5.
+
 ## Layout
 See `terraform/modules/customer_onboarding/README.md` for the onboarding checklist and `docs/ASSUMPTIONS.md` for VERIFY items.
