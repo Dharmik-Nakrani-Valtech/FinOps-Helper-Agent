@@ -29,6 +29,7 @@ Environment variables (placeholders; never commit real values):
 | `FINOPS_BILLING_TABLE` | `<project>.<dataset>.<table>` of the standard usage cost export |
 | `FINOPS_MAX_BYTES_BILLED` | per-query cap, default 5 GiB |
 | `FINOPS_MODEL` | Gemini model id |
+| `FINOPS_RECOMMENDER_LOCATIONS` | Comma-separated zones/regions to query for recommendations, e.g. `<ZONE>,<REGION>` (required for `bigquery` backend) |
 
 Locally, run `gcloud auth application-default login` as a user granted tokenCreator on the read-only SA. No key files.
 

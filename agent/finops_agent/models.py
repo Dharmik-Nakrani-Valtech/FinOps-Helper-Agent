@@ -56,3 +56,60 @@ class CostTrendResult(BaseModel):
     truncated: bool
     bytes_billed: int
     note: str = "Net cost = cost + credits. Sorted by absolute increase. Per currency."
+
+
+class Recommendation(BaseModel):
+    recommender_type: str
+    location: str
+    resource: str | None
+    description: str
+    subtype: str
+    state: str
+    impact_category: str | None
+    projected_cost_change: float | None  # raw from API; negative = cost decrease (VERIFY)
+    currency: str | None
+    projection_duration_days: float | None
+    estimated_monthly_savings: float | None  # only set when the API projection covers exactly 30 days
+
+
+class RecommendationsResult(BaseModel):
+    ok: Literal[True] = True
+    data_source: str
+    recommender_type: str
+    locations: list[str]
+    recommendations: list[Recommendation]
+    truncated: bool
+    note: str = "Savings are copied from the Recommender API cost projection, not computed."
+
+
+class SavingsTotal(BaseModel):
+    currency: str
+    amount: float
+
+
+class IdleResourcesResult(BaseModel):
+    ok: Literal[True] = True
+    data_source: str
+    locations: list[str]
+    recommendations: list[Recommendation]
+    total_estimated_monthly_savings: list[SavingsTotal]  # sum of API-provided 30-day projections, per currency
+    unquantified_count: int  # recommendations without a 30-day cost projection
+    partial_errors: list[dict[str, str]]
+    note: str = "Savings are copied from the Recommender API cost projection, not computed."
+
+
+class AssetResource(BaseModel):
+    name: str
+    asset_type: str
+    display_name: str
+    location: str
+    state: str
+    labels: dict[str, str]
+
+
+class AssetSearchResult(BaseModel):
+    ok: Literal[True] = True
+    data_source: str
+    asset_type: str
+    resources: list[AssetResource]
+    truncated: bool
