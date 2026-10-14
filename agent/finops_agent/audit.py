@@ -13,6 +13,10 @@ logger = logging.getLogger("finops.audit")
 _TABLE_PROJECT_RE = re.compile(r"\b[a-z][a-z0-9-]{4,28}[a-z0-9](?=\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+)")
 
 
+# Standard export tables are named gcp_billing_export_v1_<BILLING_ACCOUNT_ID>; the suffix is a billing ID.
+_BILLING_TABLE_RE = re.compile(r"(gcp_billing_export_(?:resource_)?v\d_)[A-Za-z0-9_]+")
+
+
 def mask_project_id(value: str) -> str:
     if len(value) <= 4:
         return "***"
@@ -20,8 +24,9 @@ def mask_project_id(value: str) -> str:
 
 
 def mask_text(value: str) -> str:
-    """Mask project IDs inside <project>.<dataset>.<table> references."""
-    return _TABLE_PROJECT_RE.sub(lambda m: mask_project_id(m.group(0)), value)
+    """Mask project IDs inside <project>.<dataset>.<table> references and billing account IDs in export table names."""
+    masked = _TABLE_PROJECT_RE.sub(lambda m: mask_project_id(m.group(0)), value)
+    return _BILLING_TABLE_RE.sub(r"\1***", masked)
 
 
 def mask_value(value: Any) -> Any:

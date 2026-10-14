@@ -126,3 +126,10 @@ def test_audit_log_masks_project_and_records_metrics(bq, caplog):
     text = caplog.text
     assert "demo-sandbox-0001" not in text
     assert '"tool": "get_cost_summary"' in text and '"bytes_billed": 1000' in text and '"row_count": 1' in text
+
+
+def test_audit_masks_billing_account_id_in_table_name():
+    from finops_agent.audit import mask_text
+
+    out = mask_text("demo-sandbox-0001.billing.gcp_billing_export_v1_AAAAAA_BBBBBB_CCCCCC")
+    assert "AAAAAA" not in out and "demo-sandbox-0001" not in out and "gcp_billing_export_v1_***" in out
