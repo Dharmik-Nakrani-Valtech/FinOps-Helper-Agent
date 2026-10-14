@@ -1,0 +1,55 @@
+"""Audit logging for every tool call. Project IDs are masked."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Any
+
+from .config import PROJECT_ID_RE
+
+logger = logging.getLogger("finops.audit")
+_TABLE_PROJECT_RE = re.compile(r"\b[a-z][a-z0-9-]{4,28}[a-z0-9](?=\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+)")
+
+
+def mask_project_id(value: str) -> str:
+    if len(value) <= 4:
+        return "***"
+    return f"{value[:2]}***{value[-2:]}"
+
+
+def mask_text(value: str) -> str:
+    """Mask project IDs inside <project>.<dataset>.<table> references."""
+    return _TABLE_PROJECT_RE.sub(lambda m: mask_project_id(m.group(0)), value)
+
+
+def mask_value(value: Any) -> Any:
+    if isinstance(value, str):
+        if PROJECT_ID_RE.match(value):
+            return mask_project_id(value)
+        return mask_text(value)
+    return value
+
+
+def log_tool_call(
+    *,
+    tool: str,
+    params: dict[str, Any],
+    status: str,
+    row_count: int = 0,
+    bytes_billed: int = 0,
+    latency_ms: float = 0.0,
+    error: str | None = None,
+) -> None:
+    record: dict[str, Any] = {
+        "tool": tool,
+        "params": {k: mask_value(v) for k, v in params.items()},
+        "status": status,
+        "row_count": row_count,
+        "bytes_billed": bytes_billed,
+        "latency_ms": round(latency_ms, 1),
+    }
+    if error:
+        record["error"] = mask_text(error)
+    logger.info(json.dumps(record, default=str))

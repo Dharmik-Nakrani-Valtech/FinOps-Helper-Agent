@@ -1,0 +1,128 @@
+from datetime import date
+from unittest.mock import MagicMock
+
+import pytest
+from google.api_core.exceptions import BadRequest
+
+from finops_agent.tools import _runner, billing
+
+TABLE = "demo-sandbox-0001.billing.gcp_billing_export_v1_test"
+
+
+@pytest.fixture
+def bq(monkeypatch):
+    monkeypatch.setenv("FINOPS_BACKEND", "bigquery")
+    monkeypatch.setenv("FINOPS_CUSTOMER_PROJECT_ID", "demo-sandbox-0001")
+    monkeypatch.setenv("FINOPS_CUSTOMER_SA_EMAIL", "finops-ro@demo-sandbox-0001.iam.gserviceaccount.com")
+    monkeypatch.setenv("FINOPS_BILLING_TABLE", TABLE)
+    monkeypatch.setenv("FINOPS_MAX_BYTES_BILLED", "123456")
+    monkeypatch.setattr(billing, "_today", lambda: date(2026, 10, 14))
+    client = MagicMock()
+    job = MagicMock()
+    job.total_bytes_billed = 1000
+    job.result.return_value = [
+        {"group_key": "Compute Engine", "currency": "USD", "gross_cost": 10.0, "credits_total": -1.0, "net_cost": 9.0}
+    ]
+    client.query.return_value = job
+    _runner.set_client(client)
+    yield client
+    _runner.set_client(None)
+
+
+def _call(client):
+    args, kwargs = client.query.call_args
+    return args[0], kwargs["job_config"]
+
+
+def test_summary_sql_is_parameterized_partitioned_and_capped(bq):
+    out = billing.get_cost_summary("2026-09-01", "2026-09-30", "service")
+    assert out["ok"] is True
+    assert out["rows"][0]["net_cost"] == 9.0
+    sql, cfg = _call(bq)
+    assert "usage_start_time >= @start_ts" in sql and "usage_start_time < @end_ts" in sql
+    assert "2026-09" not in sql  # values are never interpolated
+    assert "{" not in sql  # all placeholders resolved
+    assert cfg.maximum_bytes_billed == 123456
+    assert {p.name for p in cfg.query_parameters} == {"start_ts", "end_ts", "row_limit"}
+    assert "SUM(c.amount)" in sql  # net cost includes credits
+
+
+def test_label_grouping_passes_key_as_parameter(bq):
+    billing.get_cost_summary("2026-09-01", "2026-09-02", "label", label_key="team'; DROP TABLE x;--")
+    sql, cfg = _call(bq)
+    assert "DROP" not in sql
+    assert any(p.name == "label_key" for p in cfg.query_parameters)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "code"),
+    [
+        ({"start_date": "bad", "end_date": "2026-09-02", "group_by": "service"}, "INVALID_PARAM"),
+        ({"start_date": "2026-09-05", "end_date": "2026-09-02", "group_by": "service"}, "INVALID_PARAM"),
+        ({"start_date": "2026-09-01", "end_date": "2027-01-01", "group_by": "service"}, "INVALID_PARAM"),
+        ({"start_date": "2026-01-01", "end_date": "2026-09-01", "group_by": "service"}, "RANGE_TOO_LARGE"),
+        ({"start_date": "2026-09-01", "end_date": "2026-09-02", "group_by": "1; DROP"}, "INVALID_PARAM"),
+        ({"start_date": "2026-09-01", "end_date": "2026-09-02", "group_by": "label"}, "INVALID_PARAM"),
+    ],
+)
+def test_summary_rejects_bad_params(bq, kwargs, code):
+    out = billing.get_cost_summary(**kwargs)
+    assert out["ok"] is False and out["error_code"] == code
+    bq.query.assert_not_called()
+
+
+@pytest.mark.parametrize("n", [0, 26, -1, "5", True])
+def test_top_drivers_rejects_bad_n(bq, n):
+    assert billing.get_top_cost_drivers("last_month", n)["error_code"] == "INVALID_PARAM"
+
+
+def test_top_drivers_last_month_range_and_limit(bq):
+    out = billing.get_top_cost_drivers("last_month", 5)
+    assert out["time_range"] == {"start": "2026-09-01", "end": "2026-10-01"}
+    _, cfg = _call(bq)
+    assert next(p.value for p in cfg.query_parameters if p.name == "row_limit") == 6
+
+
+def test_top_drivers_rejects_unknown_period(bq):
+    assert billing.get_top_cost_drivers("forever", 5)["error_code"] == "INVALID_PARAM"
+
+
+def test_trend_computes_change_and_handles_zero_previous(bq):
+    bq.query.return_value.result.return_value = [
+        {"group_key": "A", "currency": "USD", "current_cost": 150.0, "previous_cost": 100.0},
+        {"group_key": "B", "currency": "USD", "current_cost": 10.0, "previous_cost": 0.0},
+    ]
+    out = billing.get_cost_trend("project", "week_over_week")
+    assert out["rows"][0]["change"] == 50.0 and out["rows"][0]["change_pct"] == 50.0
+    assert out["rows"][1]["change_pct"] is None
+    assert out["current_range"] == {"start": "2026-10-07", "end": "2026-10-14"}
+    assert out["previous_range"] == {"start": "2026-09-30", "end": "2026-10-07"}
+    sql, cfg = _call(bq)
+    assert "usage_start_time >= @prev_start" in sql
+    assert cfg.maximum_bytes_billed == 123456
+
+
+def test_trend_rejects_bad_window(bq):
+    assert billing.get_cost_trend("service", "yearly")["error_code"] == "INVALID_PARAM"
+
+
+def test_truncation_flag(bq):
+    bq.query.return_value.result.return_value = [
+        {"group_key": str(i), "currency": "USD", "gross_cost": 1, "credits_total": 0, "net_cost": 1} for i in range(6)
+    ]
+    out = billing.get_top_cost_drivers("last_7_days", 5)
+    assert out["truncated"] is True and len(out["rows"]) == 5
+
+
+def test_bigquery_error_becomes_error_object(bq):
+    bq.query.side_effect = BadRequest("query exceeded bytes billed limit")
+    out = billing.get_cost_summary("2026-09-01", "2026-09-02", "service")
+    assert out["ok"] is False and out["error_code"] == "BIGQUERY_ERROR"
+
+
+def test_audit_log_masks_project_and_records_metrics(bq, caplog):
+    caplog.set_level("INFO", logger="finops.audit")
+    billing.get_cost_summary("2026-09-01", "2026-09-02", "project")
+    text = caplog.text
+    assert "demo-sandbox-0001" not in text
+    assert '"tool": "get_cost_summary"' in text and '"bytes_billed": 1000' in text and '"row_count": 1' in text
