@@ -13,7 +13,8 @@ ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/app/agent:/app/web \
     DJANGO_SETTINGS_MODULE=config.settings \
-    DJANGO_DB_PATH=/tmp/db.sqlite3
+    DJANGO_DB_PATH=/tmp/db.sqlite3 \
+    HOME=/tmp
 RUN groupadd --system --gid 10001 app && useradd --system --uid 10001 --gid app --no-create-home app
 COPY --from=builder /opt/venv /opt/venv
 WORKDIR /app

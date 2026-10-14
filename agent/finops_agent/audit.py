@@ -29,6 +29,10 @@ def mask_text(value: str) -> str:
     return _BILLING_TABLE_RE.sub(r"\1***", masked)
 
 
+# Only these parameters can carry a project ID as a whole value; other strings (e.g. group_by) are left readable.
+_PROJECT_KEYS = {"project", "project_id"}
+
+
 def mask_value(value: Any) -> Any:
     if isinstance(value, str):
         if PROJECT_ID_RE.match(value):
@@ -49,7 +53,10 @@ def log_tool_call(
 ) -> None:
     record: dict[str, Any] = {
         "tool": tool,
-        "params": {k: mask_value(v) for k, v in params.items()},
+        "params": {
+            k: (mask_value(v) if k in _PROJECT_KEYS else mask_text(v) if isinstance(v, str) else v)
+            for k, v in params.items()
+        },
         "status": status,
         "row_count": row_count,
         "bytes_billed": bytes_billed,

@@ -60,3 +60,9 @@ variable "recommender_locations" {
   type        = string
   default     = ""
 }
+
+variable "platform_image" {
+  description = "Container image for Cloud Run (leave the default for the first apply, then set the pushed image)."
+  type        = string
+  default     = "us-docker.pkg.dev/cloudrun/container/hello"
+}

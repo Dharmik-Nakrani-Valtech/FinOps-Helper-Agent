@@ -179,3 +179,12 @@ def test_agent_imports_without_customer_env(monkeypatch):
 
     importlib.reload(agent_module)
     assert agent_module.root_agent.name == "finops_helper"
+
+
+def test_audit_masks_project_values_but_keeps_group_by_readable(caplog):
+    from finops_agent.audit import log_tool_call
+
+    caplog.set_level("INFO", logger="finops.audit")
+    log_tool_call(tool="t", params={"project": "demo-sandbox-0001", "group_by": "service", "n": 5}, status="ok")
+    assert "demo-sandbox-0001" not in caplog.text
+    assert '"group_by": "service"' in caplog.text
