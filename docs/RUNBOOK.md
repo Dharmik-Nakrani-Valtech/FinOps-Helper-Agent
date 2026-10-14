@@ -7,6 +7,15 @@
 4. Merge to `main`; the `Publish image` workflow pushes the image. Re-apply Terraform with `image = <pushed image>` and the `allowed_hosts` / `csrf_trusted_origins` for the Cloud Run URL.
 5. Grant access with `invoker_members` (never public).
 
+## Deploy without local Docker (Cloud Build) - the path used in the PoC
+1. `terraform apply` the platform in two stages: first the secrets, Artifact Registry and IAM (`-target`), then load secret values, then the rest. Cloud Run cannot start while a referenced secret has no version.
+2. Load secrets without printing them (write to a temp file with no trailing newline, `gcloud secrets versions add <id> --data-file=<file>`, delete the file). Secrets: `<service>-django-secret-key` and `<service>-admin-password`.
+3. Build: `gcloud builds submit --tag <region>-docker.pkg.dev/<project>/<repo>/<service>:<git-sha> .` (the upload follows `.gitignore`, which excludes `*.tfvars`, state and `.venv`; check with `gcloud meta list-files-for-upload`). A PERMISSION_DENIED right after enabling the API usually passes on retry.
+4. Set `platform_image` in `terraform.tfvars` to that tag and `terraform apply`.
+5. Open the private service: `gcloud run services proxy <service> --region <region> --project <project>` (first use asks to install a component, so run it interactively), then browse http://localhost:8080.
+6. Sign in as `django_superuser_username` (default `admin`). Read the password once with `gcloud secrets versions access latest --secret=<service>-admin-password --project <project>`; do not paste it anywhere.
+7. Click **Connect** with the project, read-only SA email and export table, then ask questions.
+
 ## Onboard a customer
 Follow `terraform/modules/customer_onboarding/README.md` (billing export first), apply, then call `POST /api/onboard` with the project ID, read-only SA email and export table.
 

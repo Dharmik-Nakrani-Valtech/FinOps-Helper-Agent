@@ -52,6 +52,25 @@ Permissions confirmed in the Compute docs for idle disk/IP: `recommender.compute
 - CI does not deploy to Cloud Run; it only publishes the image. Updating the service is a manual `terraform apply` (known limitation).
 - `tflint` runs only the built-in terraform ruleset (no Google ruleset).
 
+## Live validation (2026-10-14, sandbox project, Cloud Run + real billing export)
+Resolved by a real end-to-end run (login, onboard, 3 sample questions, plus rightsizing and asset lookups):
+- **V15/V16 resolved** Gemini via Vertex AI works with `GOOGLE_GENAI_USE_VERTEXAI=TRUE`, location `global`, model `gemini-2.5-flash`; the ADK `Runner` flow returns answers and sources.
+- **V17 resolved** the Cloud Run v2 service and secret env references applied cleanly (secrets need a version before the service is created, so apply in two stages).
+- **V2/V13 resolved (working)** impersonated BigQuery, Recommender and Asset calls succeed with `serviceUsageConsumer` and the `quota_project_id` client option. Not isolated, so "needed" is unproven.
+- **V10 resolved (with caveat)** `roles/recommender.computeViewer` produced no PERMISSION_DENIED for idle VM, idle disk, idle IP and machine-type recommenders. All returned zero results, so the positive path is untested.
+- **V4/V5 resolved** see Phase 2 notes above.
+- Audit lines reach Cloud Logging as structured `jsonPayload` (tool, masked params, row_count, bytes_billed, latency_ms). Observed: a 30-day trend query billed 0 bytes (partition pruned); a one-month summary billed the 10 MB BigQuery minimum.
+
+Still unverified because the sandbox has no data to exercise them:
+- **V11** sign convention of recommender cost projections (no recommendations exist; the sandbox has no VMs, disks or IPs).
+- **V12** wildcard locations for the Recommender list call (locations are still configured explicitly).
+- **V14** asset label query syntax (`labels.key=value`) returned no results and no error; a positive match is untested.
+- **V8** behaviour when `maximum_bytes_billed` is exceeded.
+- The export has only 3 historic rows (Aug/Sep 2026), so trend and cost-driver answers are trivially small ("App Engine 0 INR").
+- `/healthz` returns 404 on the Cloud Run URL (Google Frontend path handling); nothing uses it for probes. Use `/accounts/login/` for a liveness check.
+- Browser access via `gcloud run services proxy` (localhost host and CSRF settings, Secure cookies on http://localhost) is untested; the proxy needs an interactive one-time component install.
+- The first Cloud Build attempt returned PERMISSION_DENIED right after enabling the API; an identical retry minutes later worked (propagation delay).
+
 ## Design notes
 - The only values substituted into SQL are the validated billing table name and fixed `group_by` expressions. Everything user-controlled (dates, limits, label key) is a query parameter.
 - Citations show the billing table with the project ID masked.
