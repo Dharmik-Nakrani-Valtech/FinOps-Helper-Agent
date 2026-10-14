@@ -1,11 +1,22 @@
-<!doctype html>
+{% load static %}<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>FinOps Helper - Sign in</title></head>
-<body style="font-family:sans-serif;max-width:24rem;margin:4rem auto">
-  <h1>FinOps Helper</h1>
-  <form method="post">{% csrf_token %}
-    {{ form.as_p }}
-    <button type="submit">Sign in</button>
-  </form>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FinOps Helper - Sign in</title>
+  <link rel="stylesheet" href="{% static 'chat/app.css' %}">
+</head>
+<body>
+  <div class="card login">
+    <h2>FinOps Helper</h2>
+    <p class="hint">Sign in to ask cost questions about your GCP customer.</p>
+    <form method="post">{% csrf_token %}
+      {{ form.non_field_errors }}
+      <p><label for="id_username">Username</label>{{ form.username }}</p>
+      <p><label for="id_password">Password</label>{{ form.password }}</p>
+      <input type="hidden" name="next" value="{{ next }}">
+      <button class="primary" type="submit">Sign in</button>
+    </form>
+  </div>
 </body>
 </html>

@@ -25,7 +25,8 @@ class ChatThrottle(UserRateThrottle):
 
 @login_required
 def chat_page(request: HttpRequest) -> HttpResponse:
-    return render(request, "chat/chat.html", {"onboarded": "customer" in request.session})
+    context = {"onboarded": "customer" in request.session, "fake_backend": backend_is_fake()}
+    return render(request, "chat/chat.html", context)
 
 
 def _session_settings(request: Request) -> Settings | None:

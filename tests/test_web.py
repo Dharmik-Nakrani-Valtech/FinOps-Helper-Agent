@@ -146,3 +146,29 @@ def test_source_extraction():
     )
     assert src == {"data_source": "d", "time_range": {"start": "a", "end": "b"}}
     assert agent_client._source_from_response({"ok": False, "error_code": "X"}) is None
+
+
+def test_chat_page_renders_ui(client):
+    html = client.get("/").content.decode()
+    assert "Demo mode" in html  # fake backend banner
+    assert 'name="csrf-token"' in html and "chat/app.js" in html and "chat/app.css" in html
+    assert 'data-q="Top 5 cost drivers last month?"' in html
+
+
+def test_chat_page_hides_banner_for_real_backend(client, monkeypatch):
+    monkeypatch.setenv("FINOPS_BACKEND", "bigquery")
+    assert "Demo mode" not in client.get("/").content.decode()
+
+
+def test_static_assets_exist():
+    from pathlib import Path
+
+    base = Path(__file__).resolve().parent.parent / "web" / "chat" / "static" / "chat"
+    js = (base / "app.js").read_text(encoding="utf-8")
+    assert "innerHTML" not in js and "insertAdjacentHTML" not in js  # XSS guard
+    assert (base / "app.css").exists()
+
+
+def test_login_page_renders(db):
+    html = Client().get("/accounts/login/").content.decode()
+    assert "Sign in" in html and "id_username" in html

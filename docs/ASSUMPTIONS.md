@@ -41,6 +41,7 @@ Permissions confirmed in the Compute docs for idle disk/IP: `recommender.compute
 - In-memory ADK sessions are lost on restart and not shared across instances/workers; chat history is best-effort.
 - The Cloud Run service is never public (public invokers are rejected by variable validation); the invoker list is explicit. Browser access to a private service needs IAP or an authenticated proxy: untested here.
 - `mypy` covers `agent/` only; `web/` is checked by ruff and tests.
+- The UI (web/chat/static) was syntax-checked with node and served by runserver (pages and assets return 200), but NOT checked in a real browser (layout, dark mode, markdown rendering of real model output). The markdown renderer is minimal (tables, lists, bold/italic/code, headings).
 - The poc env takes `platform_sa_email` as an input; on first run apply the platform module first (`deploy_platform = true`) and then pass its `platform_sa_email` output.
 
 ## Phase 5: CI/CD
