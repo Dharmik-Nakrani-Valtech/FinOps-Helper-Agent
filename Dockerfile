@@ -5,7 +5,7 @@ WORKDIR /build
 COPY pyproject.toml ./
 COPY agent ./agent
 RUN python -m venv /opt/venv \
-    && /opt/venv/bin/pip install --no-cache-dir .
+    && /opt/venv/bin/pip install --no-cache-dir '.[postgres]'
 
 FROM python:3.12-slim AS runtime
 ENV PATH="/opt/venv/bin:$PATH" \

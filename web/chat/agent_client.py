@@ -1,20 +1,46 @@
-"""Bridge from Django to the ADK agent. One in-memory ADK session per web session."""
+"""Bridge from Django to the ADK agent. One ADK session per web session (in-memory, or Postgres when configured)."""
 
 from __future__ import annotations
 
 import asyncio
+import os
 from dataclasses import dataclass, field
 from typing import Any
 
 from google.adk.runners import Runner
-from google.adk.sessions import InMemorySessionService
+from google.adk.sessions import BaseSessionService, InMemorySessionService
 from google.genai import types
 
 from finops_agent.agent import root_agent
 from finops_agent.config import Settings, use_settings
 
 APP_NAME = "finops_helper"
-_session_service = InMemorySessionService()
+
+
+def _make_session_service() -> BaseSessionService:
+    """Persistent sessions when DJANGO_DB_NAME is set (same Postgres as Django); otherwise in-memory."""
+    name = os.environ.get("DJANGO_DB_NAME")
+    if not name:
+        return InMemorySessionService()
+    from google.adk.sessions import DatabaseSessionService  # needs the "postgres" extra (sqlalchemy, asyncpg)
+    from sqlalchemy.engine import URL
+
+    host = os.environ.get("DJANGO_DB_HOST", "")
+    # A host starting with "/" is a Unix socket directory (Cloud SQL on Cloud Run).
+    query = {"host": host} if host.startswith("/") else {}
+    url = URL.create(
+        "postgresql+asyncpg",
+        username=os.environ.get("DJANGO_DB_USER") or None,
+        password=os.environ.get("DJANGO_DB_PASSWORD") or None,
+        host=None if query else (host or None),
+        port=int(os.environ["DJANGO_DB_PORT"]) if os.environ.get("DJANGO_DB_PORT") else None,
+        database=name,
+        query=query,
+    )
+    return DatabaseSessionService(db_url=url.render_as_string(hide_password=False))
+
+
+_session_service = _make_session_service()
 _runner = Runner(agent=root_agent, app_name=APP_NAME, session_service=_session_service)
 
 

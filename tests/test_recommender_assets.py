@@ -107,6 +107,23 @@ def test_asset_query_and_validation(env):
     assert assets.find_resources("nope")["error_code"] == "INVALID_PARAM"
 
 
+@pytest.mark.parametrize(
+    ("key", "asset_type"),
+    [
+        ("gke_cluster", "container.googleapis.com/Cluster"),
+        ("cloud_run_service", "run.googleapis.com/Service"),
+        ("cloud_function", "cloudfunctions.googleapis.com/Function"),
+        ("cloud_function_v1", "cloudfunctions.googleapis.com/CloudFunction"),
+    ],
+)
+def test_asset_types_for_compute_platforms(env, key, asset_type):
+    client = MagicMock()
+    client.search_all_resources.return_value = []
+    _api.set_client("asset", client)
+    assert assets.find_resources(key)["ok"] is True
+    assert client.search_all_resources.call_args.kwargs["request"]["asset_types"] == [asset_type]
+
+
 def test_audit_log_masks_project(env, caplog):
     caplog.set_level("INFO", logger="finops.audit")
     client = MagicMock()

@@ -172,3 +172,51 @@ def test_static_assets_exist():
 def test_login_page_renders(db):
     html = Client().get("/accounts/login/").content.decode()
     assert "Sign in" in html and "id_username" in html
+
+
+def test_admin_requires_staff(client, db, django_user_model):
+    assert Client().get("/admin/").status_code == 302  # anonymous -> admin login
+    assert client.get("/admin/").status_code == 302  # signed-in but not staff
+    staff = django_user_model.objects.create_superuser("boss", password="pw-for-tests-only")  # noqa: S106
+    c = Client()
+    c.force_login(staff)
+    assert c.get("/admin/").status_code == 200
+    assert c.get("/admin/auth/user/").status_code == 200
+
+
+def test_recommendations_requires_login(db):
+    assert Client().get("/api/recommendations").status_code in (401, 403)
+
+
+def test_recommendations_fake_backend_merges_idle_and_rightsizing(client, monkeypatch):
+    monkeypatch.setenv("FINOPS_RECOMMENDER_LOCATIONS", "us-central1-a")
+    r = client.get("/api/recommendations")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert {x["recommender_type"] for x in body["recommendations"]} == {
+        "idle_vm",
+        "idle_disk",
+        "idle_ip",
+        "rightsizing",
+    }
+    assert body["total_estimated_monthly_savings"] == [{"currency": "USD", "amount": pytest.approx(72.8)}]
+    assert len(body["sources"]) == 2 and body["partial_errors"] == []
+
+
+def test_recommendations_requires_onboarding_when_not_fake(client, monkeypatch):
+    monkeypatch.setenv("FINOPS_BACKEND", "bigquery")
+    monkeypatch.setenv("FINOPS_CUSTOMER_PROJECT_ID", "demo-sandbox-0001")
+    assert client.get("/api/recommendations").status_code == 409
+
+
+def test_recommendations_tool_error_is_502(client):
+    err = {"ok": False, "error_code": "NOT_CONFIGURED", "message": "Set FINOPS_RECOMMENDER_LOCATIONS"}
+    with patch.object(views, "list_idle_resources", return_value=err):
+        r = client.get("/api/recommendations")
+    assert r.status_code == 502 and "FINOPS_RECOMMENDER_LOCATIONS" in r.json()["message"]
+
+
+def test_chat_page_has_recommendations_panel(client):
+    html = client.get("/").content.decode()
+    assert 'id="recs-load"' in html

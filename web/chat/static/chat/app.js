@@ -204,3 +204,53 @@ $("connect").addEventListener("click", async () => {
   }
   btn.disabled = false;
 });
+
+/* ---------- recommendations (direct API call, no LLM) ---------- */
+const money = (v, cur) => (v == null ? "" : `${v.toFixed(2)} ${cur || ""}`.trim());
+
+function renderRecs(data) {
+  const box = $("recs-table");
+  box.replaceChildren();
+  $("recs-total").textContent = (data.total_estimated_monthly_savings || [])
+    .map((t) => `${money(t.amount, t.currency)}/month`).join(" + ");
+  if (!data.recommendations.length) { $("recs-msg").textContent = "No recommendations returned."; return; }
+  const table = document.createElement("table");
+  const head = document.createElement("tr");
+  ["Type", "Resource", "Location", "Description", "Est. monthly savings", ""].forEach((h) => {
+    const th = document.createElement("th"); th.textContent = h; head.append(th);
+  });
+  table.append(head);
+  data.recommendations.forEach((r) => {
+    const tr = document.createElement("tr");
+    const resource = r.resource ? r.resource.split("/").pop() : "";
+    [r.recommender_type, resource, r.location, r.description].forEach((v) => {
+      const td = document.createElement("td"); td.textContent = v || ""; tr.append(td);
+    });
+    const sav = document.createElement("td");
+    sav.className = "num"; sav.textContent = money(r.estimated_monthly_savings, r.currency);
+    tr.append(sav);
+    const act = document.createElement("td");
+    const b = document.createElement("button");
+    b.textContent = "Explain";
+    b.addEventListener("click", () => ask(`Explain this recommendation and its risks: ${r.description} (${resource}, ${r.location})`.slice(0, 1000)));
+    act.append(b); tr.append(act);
+    table.append(tr);
+  });
+  box.append(table);
+  const notes = [];
+  if (data.unquantified_count) notes.push(`${data.unquantified_count} without a 30-day savings projection.`);
+  if (data.partial_errors.length) notes.push(`Unavailable: ${data.partial_errors.map((e) => `${e.recommender_type} (${e.error_code})`).join(", ")}.`);
+  notes.push(`Sources: ${data.sources.join("; ")}`);
+  $("recs-msg").textContent = notes.join(" ");
+}
+
+$("recs-load").addEventListener("click", async () => {
+  const btn = $("recs-load");
+  btn.disabled = true; $("recs-msg").textContent = "Loading...";
+  const r = await fetch("/api/recommendations", { credentials: "same-origin" });
+  let data = {};
+  try { data = await r.json(); } catch (_) { /* non-JSON error page */ }
+  if (r.status === 200 && data.ok) renderRecs(data);
+  else { $("recs-table").replaceChildren(); $("recs-msg").textContent = describeError(r.status, data); }
+  btn.disabled = false;
+});

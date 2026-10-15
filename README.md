@@ -47,6 +47,7 @@ Open http://127.0.0.1:8000, sign in, and chat. The chat needs Gemini access (ADK
 ### API
 - `POST /api/onboard` `{project_id, sa_email, billing_table}`: impersonates the SA and runs a dry-run query; stores nothing secret.
 - `POST /api/chat` `{message}` (max 1000 chars): returns `{answer, sources[]}`.
+- `GET /api/recommendations`: idle VMs/disks/IPs plus rightsizing straight from the Recommender API (no LLM call); returns per-currency savings totals, partial errors and sources. Throttle `FINOPS_RECOMMENDATIONS_RATE` (default 10/min).
 - Deploy: `terraform/modules/platform` (Cloud Run, Artifact Registry, platform SA); image push is automated in Phase 5.
 
 ## CI/CD

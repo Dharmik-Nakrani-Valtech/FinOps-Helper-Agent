@@ -59,3 +59,8 @@ form.ask input { flex: 1; }
 .login { max-width: 22rem; margin: 5rem auto; }
 .login form p { margin: .6rem 0; }
 .login .errorlist { color: var(--err); list-style: none; padding: 0; }
+#recs-table { overflow-x: auto; }
+#recs-table table { border-collapse: collapse; font-size: .85rem; width: 100%; }
+#recs-table th, #recs-table td { border: 1px solid var(--line); padding: .3rem .6rem; text-align: left; }
+#recs-table th { background: var(--bg); }
+#recs-table td.num { text-align: right; font-variant-numeric: tabular-nums; }

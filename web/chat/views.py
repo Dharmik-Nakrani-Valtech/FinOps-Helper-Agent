@@ -8,8 +8,9 @@ from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
-from finops_agent.config import Settings, backend_is_fake, load_settings, make_settings
+from finops_agent.config import Settings, backend_is_fake, load_settings, make_settings, use_settings
 from finops_agent.onboarding import check_connectivity
+from finops_agent.tools.recommender import list_idle_resources, list_recommendations
 
 from . import agent_client
 from .serializers import ChatSerializer, OnboardSerializer
@@ -21,6 +22,10 @@ class OnboardThrottle(UserRateThrottle):
 
 class ChatThrottle(UserRateThrottle):
     scope = "chat"
+
+
+class RecommendationsThrottle(UserRateThrottle):
+    scope = "recommendations"
 
 
 @login_required
@@ -78,3 +83,46 @@ class ChatView(APIView):
         except Exception:
             return Response({"ok": False, "message": "The agent failed to answer. Try again."}, status=502)
         return Response({"ok": True, "answer": answer.text, "sources": answer.sources})
+
+
+class RecommendationsView(APIView):
+    """Recommender API results for the dashboard. Calls the tools directly: no LLM, so no extra model cost."""
+
+    throttle_classes = [RecommendationsThrottle]
+
+    def get(self, request: Request) -> Response:
+        settings = _session_settings(request)
+        if settings is None:
+            return Response(
+                {"ok": False, "message": "Onboard a customer project first (POST /api/onboard)."}, status=409
+            )
+        with use_settings(settings):
+            idle = list_idle_resources()
+            rightsizing = list_recommendations("rightsizing")
+        if not idle.get("ok"):
+            return Response({"ok": False, "message": idle.get("message", "Recommendations unavailable.")}, status=502)
+        recommendations = list(idle["recommendations"])
+        partial_errors = list(idle["partial_errors"])
+        sources = [idle["data_source"]]
+        totals = {t["currency"]: t["amount"] for t in idle["total_estimated_monthly_savings"]}
+        unquantified = idle["unquantified_count"]
+        if rightsizing.get("ok"):
+            sources.append(rightsizing["data_source"])
+            for r in rightsizing["recommendations"]:
+                recommendations.append(r)
+                if r["estimated_monthly_savings"] is None or r["currency"] is None:
+                    unquantified += 1
+                else:
+                    totals[r["currency"]] = totals.get(r["currency"], 0.0) + r["estimated_monthly_savings"]
+        else:
+            partial_errors.append({"recommender_type": "rightsizing", "error_code": rightsizing.get("error_code", "")})
+        return Response(
+            {
+                "ok": True,
+                "recommendations": recommendations,
+                "total_estimated_monthly_savings": [{"currency": c, "amount": a} for c, a in sorted(totals.items())],
+                "unquantified_count": unquantified,
+                "partial_errors": partial_errors,
+                "sources": sources,
+            }
+        )

@@ -21,6 +21,10 @@ ASSET_TYPES = {
     "storage_bucket": "storage.googleapis.com/Bucket",
     "bigquery_dataset": "bigquery.googleapis.com/Dataset",
     "cloudsql_instance": "sqladmin.googleapis.com/Instance",
+    "gke_cluster": "container.googleapis.com/Cluster",
+    "cloud_run_service": "run.googleapis.com/Service",
+    "cloud_function": "cloudfunctions.googleapis.com/Function",  # 2nd gen
+    "cloud_function_v1": "cloudfunctions.googleapis.com/CloudFunction",  # 1st gen
 }
 
 
@@ -35,7 +39,8 @@ def find_resources(
 
     Args:
         asset_type: One of "compute_instance", "compute_disk", "compute_address", "storage_bucket",
-            "bigquery_dataset", "cloudsql_instance".
+            "bigquery_dataset", "cloudsql_instance", "gke_cluster", "cloud_run_service",
+            "cloud_function" (2nd gen), "cloud_function_v1" (1st gen).
         project: Project ID; empty means the onboarded customer project.
         label_key: Optional label key (lowercase letters, digits, _ or -).
         label_value: Optional label value; requires label_key.
