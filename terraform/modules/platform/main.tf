@@ -123,10 +123,6 @@ resource "google_cloud_run_v2_service" "app" {
       }
 
       env {
-        name  = "FINOPS_BACKEND"
-        value = "bigquery"
-      }
-      env {
         name  = "DJANGO_ALLOWED_HOSTS"
         value = var.allowed_hosts
       }

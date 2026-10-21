@@ -1,66 +1,97 @@
-# Run guide
+This guide uses **one new GCP project** for both the platform (Cloud Run) and the data (billing export). Placeholders are in `<...>`. I haven't run this against a project, and the order comes from the Terraform and `docs/RUNBOOK.md`.
 
-Placeholders only (`<...>`); never commit real project, org or billing IDs, and never create key files.
+## Before you start
 
-## What you get
-| Feature | Where |
-|---|---|
-| Sign in, multiple users | `/accounts/login/`; staff manage users at `/admin/` |
-| Connect a customer project | **Customer project** card, or `POST /api/onboard` |
-| Recommendations (no LLM) | **Recommendations** card, or `GET /api/recommendations` |
-| FinOps chat (Gemini agent) | **Ask about costs** card, or `POST /api/chat` |
+- **Tools:** you need `gcloud` and `terraform` (version 1.5 or later). Run `gcloud auth login` and `gcloud auth application-default login`.
+- **Billing access:** you need a **billing account** you can link, and rights to enable billing export on it. If you can't view the billing account, ask your admin.
+- **Project permissions:** you need Owner on the new project, or at least the project IAM admin, service account admin, service usage admin and BigQuery admin roles.
 
-## 1. Local demo (fake data, no cloud access for the data path)
+## Step 1: Create and prepare the project
+
 ```powershell
-py -3.12 -m venv .venv
-.venv\Scripts\python -m pip install -e ".[dev]"
-$env:DJANGO_DEBUG = "1"; $env:FINOPS_BACKEND = "fake"
-$env:FINOPS_RECOMMENDER_LOCATIONS = "us-central1-a"   # the fake backend only returns data for this zone
-$env:PYTHONPATH = "..\agent"
-cd web
-..\.venv\Scripts\python manage.py migrate
-..\.venv\Scripts\python manage.py createsuperuser
-..\.venv\Scripts\python manage.py runserver
-```
-Open http://127.0.0.1:8000 and sign in.
-- **Recommendations** works with synthetic data (total 72.80 USD/month).
-- **Chat** also needs Gemini access (Vertex AI or an API key per the ADK docs); without it chat returns "The agent failed to answer".
-
-## 2. Add and manage users
-1. Sign in at `/admin/` with the superuser.
-2. Users -> Add user. Tick **Staff status** only for people who should reach `/admin/`.
-3. To remove access, untick **Active**.
-
-Default storage is ephemeral SQLite, so users are lost on restart. Set `DJANGO_DB_NAME` (+ `DJANGO_DB_USER`, `DJANGO_DB_PASSWORD`, `DJANGO_DB_HOST`) to use Postgres.
-
-## 3. Real data (customer sandbox)
-1. Follow `terraform/modules/customer_onboarding/README.md`: enable billing export first, apply the module, note the read-only SA email.
-2. `gcloud auth application-default login` as a user with tokenCreator on that SA.
-3. Set `FINOPS_BACKEND=bigquery`, `FINOPS_CUSTOMER_PROJECT_ID`, `FINOPS_CUSTOMER_SA_EMAIL`, `FINOPS_BILLING_TABLE`, `FINOPS_RECOMMENDER_LOCATIONS` (zones for VMs/disks, regions for IPs). See the README table.
-4. Run the web app as in section 1 (without `FINOPS_BACKEND=fake`), sign in, click **Connect and test**.
-5. Click **Load recommendations**, then ask in chat:
-   - "Top 5 cost drivers last month?"
-   - "Which projects grew the most week over week?"
-   - "Show idle VMs, disks and IPs and estimated savings."
-   - "List my GKE clusters" / "Find Cloud Run services labelled env=dev."
-
-## 4. Deploy to your own Google Cloud
-Full steps are in `docs/RUNBOOK.md` ("Deploy without local Docker (Cloud Build)"). In short:
-1. `terraform/envs/poc`: set variables from `terraform.tfvars.example`, apply the secrets, Artifact Registry and IAM first (`-target`), load secret values, then apply the rest.
-2. `gcloud builds submit --tag <REGION>-docker.pkg.dev/<PROJECT>/<REPO>/<SERVICE>:<TAG> .`
-3. Set `platform_image` and apply again. The service is private (never public).
-4. `gcloud run services proxy <SERVICE> --region <REGION> --project <PROJECT>`, browse http://localhost:8080 and sign in as the bootstrap superuser.
-5. Onboard each customer with the module in `terraform/modules/customer_onboarding`.
-
-## 5. Checks before you commit
-```powershell
-.venv\Scripts\ruff check .; .venv\Scripts\ruff format --check .; .venv\Scripts\mypy; .venv\Scripts\python -m pytest
-terraform fmt -check -recursive terraform
+gcloud auth login
+gcloud config set project <PROJECT_ID>
+gcloud services enable serviceusage.googleapis.com cloudresourcemanager.googleapis.com
 ```
 
-## Known limits
-- Billing export is not retroactive; history starts when you enable it.
-- Savings are the Recommender API's own 30-day projections; blank means the API gave none.
-- Resource lookup covers 10 asset types (Compute, Storage, BigQuery, Cloud SQL, GKE, Cloud Run, Cloud Functions); the new GKE/Run/Functions types are unverified live (see VERIFY V14b).
-- Idle detection covers VMs, disks and IPs only. Only GCP is supported.
-- Open items are tracked in `docs/ASSUMPTIONS.md`.
+Terraform enables the other APIs itself.
+
+## Step 2: Create the billing export dataset (manual)
+
+1. Create the dataset, either with Terraform (set `create_billing_dataset = true`, plus optional `billing_export_location` and `billing_account_id` in `terraform.tfvars`, then `terraform apply -target='module.billing_export'`) or by hand: `bq --location=<LOCATION> mk --dataset <PROJECT_ID>:<BILLING_EXPORT_DATASET>`. The dataset ID must use only letters, digits and underscores.
+2. Enabling the export itself is still manual (Terraform cannot do it). In Cloud Console, go to Billing, then Billing export, then **Standard usage cost**, then Edit settings. Pick the project and dataset, then Save.
+3. Do this **now**, because the export isn't retroactive. The first tables can take hours to appear, and cost questions return nothing until they do.
+
+## Step 3: Configure Terraform
+
+In `terraform/envs/poc`, create `terraform.tfvars`. It is gitignored, so never commit it.
+
+```hcl
+customer_project_id       = "<PROJECT_ID>"
+platform_project_id       = "<PROJECT_ID>"          # same project
+platform_region           = "europe-west1"
+platform_sa_email         = "finops-platform@<PROJECT_ID>.iam.gserviceaccount.com"
+billing_export_dataset_id = "<BILLING_EXPORT_DATASET>"
+deploy_platform           = true
+recommender_locations     = "<ZONE>,<REGION>"       # where your VMs/disks/IPs live
+invoker_members           = ["user:<you@valtech.com>"]   # who may open the private service
+```
+
+The `platform_sa_email` format assumes the default account ID `finops-platform`, as in the earlier answer. If your project has no VMs yet, leave `recommender_locations` empty for now.
+
+## Step 4: First Terraform apply (partial)
+
+Cloud Run can't start while its secrets have no value, so apply in two stages. Run this in `terraform/envs/poc`:
+
+```powershell
+terraform init
+terraform apply `
+  -target='module.platform[0].google_project_service.required' `
+  -target='module.platform[0].google_service_account.platform' `
+  -target='module.platform[0].google_artifact_registry_repository.images' `
+  -target='module.platform[0].google_secret_manager_secret.django_secret_key' `
+  -target='module.platform[0].google_secret_manager_secret.admin_password'
+```
+
+If an API call fails with a propagation error, wait a minute and retry.
+
+## Step 5: Load the two secrets
+
+The secret IDs are `finops-helper-django-secret-key` and `finops-helper-admin-password`. Check them with `gcloud secrets list`. Generate long random values and write each to a temp file with no trailing newline. Run `gcloud secrets versions add <id> --data-file=<file>` and delete the file. Don't paste either value anywhere.
+
+## Step 6: Build the image
+
+From the repo root:
+
+```powershell
+gcloud builds submit --tag europe-west1-docker.pkg.dev/<PROJECT_ID>/finops-helper/finops-helper:v1 .
+```
+
+A PERMISSION_DENIED right after enabling the API usually passes on retry.
+
+## Step 7: Full apply
+
+Add `platform_image = "europe-west1-docker.pkg.dev/<PROJECT_ID>/finops-helper/finops-helper:v1"` to `terraform.tfvars`, then run `terraform apply`. This creates Cloud Run and the customer read-only service account, and lets the platform account impersonate it. Note the `readonly_sa_email` and `service_url` outputs.
+
+## Step 8: Open the app
+
+```powershell
+gcloud run services proxy finops-helper --region europe-west1 --project <PROJECT_ID>
+```
+
+The first use asks to install a component, so run it interactively. Browse http://localhost:8080 and sign in as `admin`. Read the password once with `gcloud secrets versions access latest --secret=finops-helper-admin-password`.
+
+## Step 9: Connect and use
+
+1. Enter your project ID, the `readonly_sa_email` and the billing table in **Connect and test**. The table is `<PROJECT_ID>.<DATASET>.gcp_billing_export_v1_<BILLING_ACCOUNT_ID with dashes as underscores>`, which you can see in BigQuery.
+2. Click **Load recommendations** and ask the sample chat questions.
+3. Add more users at `/admin/`. Users are lost on restart because the default database is ephemeral SQLite. For persistence you need Postgres, which this Terraform doesn't create.
+
+## Check it's working
+
+- **Overview tab:** cost tiles and charts appear once the billing export has data (it can take hours after you enable it).
+- **Resources tab:** all resources in the project, counted by type (up to 500).
+- **Metrics tab:** VM CPU, Cloud SQL CPU and bucket size appear only if the project has such resources and Monitoring has reported data for them.
+- **Recommendations tab:** a new project has no idle resources, so an empty table is expected until you create some.
+- There is no demo mode; every figure comes from the project you connect.
+

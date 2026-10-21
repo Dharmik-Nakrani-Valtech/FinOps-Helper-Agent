@@ -1,4 +1,5 @@
 import uuid
+from typing import Any
 
 from django.contrib.auth.decorators import login_required
 from django.http import HttpRequest, HttpResponse
@@ -8,12 +9,23 @@ from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
-from finops_agent.config import Settings, backend_is_fake, load_settings, make_settings, use_settings
+from finops_agent.config import Settings, make_settings, use_settings
 from finops_agent.onboarding import check_connectivity
+from finops_agent.tools.assets import find_resources, get_inventory
+from finops_agent.tools.billing import get_cost_trend, get_top_cost_drivers
+from finops_agent.tools.metrics import get_resource_metrics
 from finops_agent.tools.recommender import list_idle_resources, list_recommendations
 
 from . import agent_client
-from .serializers import ChatSerializer, OnboardSerializer
+from .serializers import (
+    ChatSerializer,
+    InventoryQuerySerializer,
+    MetricsQuerySerializer,
+    OnboardSerializer,
+    ResourcesQuerySerializer,
+    SpendQuerySerializer,
+    TrendQuerySerializer,
+)
 
 
 class OnboardThrottle(UserRateThrottle):
@@ -28,19 +40,21 @@ class RecommendationsThrottle(UserRateThrottle):
     scope = "recommendations"
 
 
+class DashboardThrottle(UserRateThrottle):
+    scope = "dashboard"
+
+
 @login_required
 def chat_page(request: HttpRequest) -> HttpResponse:
-    context = {"onboarded": "customer" in request.session, "fake_backend": backend_is_fake()}
+    context = {"onboarded": "customer" in request.session}
     return render(request, "chat/chat.html", context)
 
 
 def _session_settings(request: Request) -> Settings | None:
-    """Per-session customer config (non-secret). In fake mode, env defaults are used without onboarding."""
+    """Per-session customer config (non-secret); None until the user has connected a project."""
     cfg = request.session.get("customer")
     if cfg:
         return make_settings(cfg["project_id"], cfg["sa_email"], cfg["billing_table"])
-    if backend_is_fake():
-        return load_settings()
     return None
 
 
@@ -126,3 +140,105 @@ class RecommendationsView(APIView):
                 "sources": sources,
             }
         )
+
+
+# Tool error codes that mean "bad request" or "nothing to show"; anything else is an upstream failure.
+_BAD_REQUEST_CODES = {"INVALID_PARAM", "RANGE_TOO_LARGE"}
+
+
+def _tool_error(result: dict[str, Any]) -> Response:
+    code = str(result.get("error_code", ""))
+    status = 400 if code in _BAD_REQUEST_CODES else 200 if code == "NO_DATA" else 502
+    return Response(
+        {"ok": False, "error_code": code, "message": result.get("message", "The data source failed.")}, status=status
+    )
+
+
+class _DashboardView(APIView):
+    """Read-only dashboard data straight from the fixed-SQL / API tools. No LLM, so no model cost."""
+
+    throttle_classes = [DashboardThrottle]
+    query_serializer: type[Any]
+
+    def fetch(self, params: dict[str, Any]) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def decorate(self, result: dict[str, Any]) -> dict[str, Any]:
+        return result
+
+    def get(self, request: Request) -> Response:
+        ser = self.query_serializer(data=request.query_params)
+        ser.is_valid(raise_exception=True)
+        settings = _session_settings(request)
+        if settings is None:
+            return Response(
+                {"ok": False, "message": "Onboard a customer project first (POST /api/onboard)."}, status=409
+            )
+        with use_settings(settings):
+            result = self.fetch(dict(ser.validated_data))
+        if not result.get("ok"):
+            return _tool_error(result)
+        result = self.decorate(result)
+        return Response(result)
+
+
+class SpendView(_DashboardView):
+    query_serializer = SpendQuerySerializer
+
+    def fetch(self, params: dict[str, Any]) -> dict[str, Any]:
+        return get_top_cost_drivers(params["period"], params["n"], params["group_by"])
+
+    def decorate(self, result: dict[str, Any]) -> dict[str, Any]:
+        # Totals cover only the returned rows; `truncated` tells the UI when that is less than everything.
+        totals: dict[str, dict[str, float]] = {}
+        for r in result["rows"]:
+            t = totals.setdefault(r["currency"], {"gross": 0.0, "credits": 0.0, "net": 0.0})
+            t["gross"] += r["gross_cost"]
+            t["credits"] += r["credits"]
+            t["net"] += r["net_cost"]
+        result["totals"] = [{"currency": c, **t} for c, t in sorted(totals.items())]
+        return result
+
+
+class TrendView(_DashboardView):
+    query_serializer = TrendQuerySerializer
+
+    def fetch(self, params: dict[str, Any]) -> dict[str, Any]:
+        return get_cost_trend(params["group_by"], params["window"])
+
+    def decorate(self, result: dict[str, Any]) -> dict[str, Any]:
+        totals: dict[str, dict[str, float]] = {}
+        for r in result["rows"]:
+            t = totals.setdefault(r["currency"], {"current": 0.0, "previous": 0.0})
+            t["current"] += r["current_cost"]
+            t["previous"] += r["previous_cost"]
+        result["totals"] = [
+            {"currency": c, **t, "change": t["current"] - t["previous"]} for c, t in sorted(totals.items())
+        ]
+        return result
+
+
+class ResourcesView(_DashboardView):
+    query_serializer = ResourcesQuerySerializer
+
+    def fetch(self, params: dict[str, Any]) -> dict[str, Any]:
+        return find_resources(
+            params["asset_type"],
+            limit=params["limit"],
+            label_key=params["label_key"],
+            label_value=params["label_value"],
+        )
+
+
+class InventoryView(_DashboardView):
+    query_serializer = InventoryQuerySerializer
+
+    def fetch(self, params: dict[str, Any]) -> dict[str, Any]:
+        return get_inventory(params["limit"])
+
+
+class MetricsView(_DashboardView):
+    query_serializer = MetricsQuerySerializer
+
+    def fetch(self, params: dict[str, Any]) -> dict[str, Any]:
+        return get_resource_metrics(params["metric"], params["days"], params["limit"])

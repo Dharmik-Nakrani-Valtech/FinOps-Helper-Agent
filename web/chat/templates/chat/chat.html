@@ -4,64 +4,176 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="{{ csrf_token }}">
-  <title>FinOps Helper</title>
+  <title>FinOps Dashboard</title>
   <link rel="stylesheet" href="{% static 'chat/app.css' %}">
 </head>
-<body>
+<body data-start="{% if onboarded %}overview{% else %}connection{% endif %}">
   <header class="top">
-    <h1>FinOps Helper</h1>
-    <form method="post" action="{% url 'logout' %}">{% csrf_token %}
-      <span class="who">{{ request.user.get_username }}</span><button>Sign out</button>
-    </form>
+    <h1>FinOps Dashboard</h1>
+    <div class="top-right">
+      <form method="post" action="{% url 'logout' %}">{% csrf_token %}
+        <span class="who">{{ request.user.get_username }}</span><button>Sign out</button>
+      </form>
+    </div>
   </header>
 
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <button role="tab" id="tabbtn-overview" aria-controls="tab-overview" data-tab="overview">Overview</button>
+    <button role="tab" id="tabbtn-recs" aria-controls="tab-recs" data-tab="recs">Recommendations</button>
+    <button role="tab" id="tabbtn-resources" aria-controls="tab-resources" data-tab="resources">Resources</button>
+    <button role="tab" id="tabbtn-metrics" aria-controls="tab-metrics" data-tab="metrics">Metrics</button>
+    <button role="tab" id="tabbtn-chat" aria-controls="tab-chat" data-tab="chat">Ask AI</button>
+    <button role="tab" id="tabbtn-connection" aria-controls="tab-connection" data-tab="connection">Connection
+      <span id="conn-badge" class="badge{% if onboarded %} ok{% endif %}">{% if onboarded %}connected{% else %}not connected{% endif %}</span>
+    </button>
+  </nav>
+
   <main>
-    {% if fake_backend %}
-    <div class="banner">Demo mode: the backend is <strong>fake</strong> and all figures are synthetic. Set <code>FINOPS_BACKEND=bigquery</code> to use real data.</div>
-    {% endif %}
-
-    <section class="card" id="onboard">
-      <h2>Customer project
-        <span id="conn-badge" class="badge{% if onboarded %} ok{% endif %}">{% if onboarded %}connected{% else %}not connected{% endif %}</span>
-      </h2>
-      <div class="grid3">
-        <div><label for="project">Project ID</label><input id="project" maxlength="30" placeholder="my-sandbox-project" autocomplete="off"></div>
-        <div><label for="sa">Read-only service account</label><input id="sa" maxlength="100" placeholder="finops-helper-ro@project.iam.gserviceaccount.com" autocomplete="off"></div>
-        <div><label for="table">Billing export table</label><input id="table" maxlength="250" placeholder="project.dataset.gcp_billing_export_v1_..." autocomplete="off"></div>
+    <!-- Overview: spend and change, from the fixed-SQL billing tools (no LLM) -->
+    <section role="tabpanel" id="tab-overview" aria-labelledby="tabbtn-overview" hidden>
+      <div class="filters" aria-label="Filters">
+        <div><label for="f-period">Period</label>
+          <select id="f-period">
+            <option value="last_30_days" selected>Last 30 days</option>
+            <option value="last_7_days">Last 7 days</option>
+            <option value="month_to_date">Month to date</option>
+            <option value="last_month">Last month</option>
+          </select></div>
+        <div><label for="f-group">Group by</label>
+          <select id="f-group">
+            <option value="service" selected>Service</option>
+            <option value="project">Project</option>
+            <option value="sku">SKU</option>
+          </select></div>
+        <div><label for="f-window">Compare</label>
+          <select id="f-window">
+            <option value="week_over_week" selected>Last 7 days vs prior 7</option>
+            <option value="month_over_month">Last 30 days vs prior 30</option>
+          </select></div>
+        <button id="ov-refresh">Refresh</button>
       </div>
-      <p><button class="primary" id="connect">Connect and test</button></p>
-      <ul class="steps">
-        <li id="step-imp">Impersonate the read-only service account</li>
-        <li id="step-dry">Dry-run a partition-filtered query on the billing export</li>
-      </ul>
-      <div id="onboard-msg" class="hint"></div>
-      <div class="hint">Nothing secret is entered or stored. Access uses short-lived impersonated credentials and is read-only.</div>
+      <div id="ov-msg" class="hint" aria-live="polite"></div>
+      <div id="ov-body">
+        <div id="kpis" class="kpis"></div>
+        <div class="card"><h2>Top cost drivers</h2><div id="chart-spend"></div></div>
+        <div class="card"><h2>Change vs previous period</h2><div id="chart-trend"></div></div>
+      </div>
+      <div class="hint">Net cost = cost + credits, per currency, from your billing export (UTC, complete days only). Figures cover the rows shown, not necessarily every group.</div>
     </section>
 
-    <section class="card" id="recs">
-      <h2>Recommendations <span id="recs-total" class="badge"></span></h2>
-      <p><button class="primary" id="recs-load">Load recommendations</button></p>
-      <div id="recs-msg" class="hint"></div>
-      <div id="recs-table"></div>
-      <div class="hint">Idle VMs, disks and IPs, plus machine-type rightsizing. Savings are the Recommender API's own 30-day projections; blank means the API gave none.</div>
+    <!-- Recommendations -->
+    <section role="tabpanel" id="tab-recs" aria-labelledby="tabbtn-recs" hidden>
+      <div class="card" id="recs">
+        <h2>Recommendations <span id="recs-total" class="badge"></span></h2>
+        <p><button class="primary" id="recs-load">Load recommendations</button></p>
+        <div id="recs-msg" class="hint"></div>
+        <div id="recs-table"></div>
+        <div class="hint">Idle VMs, disks and IPs, plus machine-type rightsizing. Savings are the Recommender API's own 30-day projections; blank means the API gave none.</div>
+      </div>
     </section>
 
-    <section class="card">
-      <h2>Ask about costs</h2>
-      <div class="chips">
-        <button class="chip" data-q="Top 5 cost drivers last month?">Top 5 cost drivers last month</button>
-        <button class="chip" data-q="Which projects grew the most week over week?">Projects growing week over week</button>
-        <button class="chip" data-q="Show idle VMs, disks and IPs and estimated savings.">Idle resources and savings</button>
+    <!-- Resources -->
+    <section role="tabpanel" id="tab-resources" aria-labelledby="tabbtn-resources" hidden>
+      <div class="card" id="inventory">
+        <h2>All resources <span id="inv-count" class="badge"></span></h2>
+        <div class="filters">
+          <div><label for="inv-filter">Filter by name, type, location or label</label><input id="inv-filter" maxlength="100" placeholder="e.g. Instance or europe-west1" autocomplete="off"></div>
+          <button class="primary" id="inv-load">Reload inventory</button>
+        </div>
+        <div id="inv-msg" class="hint" aria-live="polite"></div>
+        <div id="inv-types"></div>
+        <div id="inv-table"></div>
       </div>
-      <div id="log" aria-live="polite"></div>
-      <form class="ask" id="chat-form">
-        <input id="msg" maxlength="1000" placeholder="Ask a cost question..." autocomplete="off" aria-label="Your question">
-        <button class="primary" id="send">Ask</button>
-      </form>
-      <div class="counter" id="counter"></div>
-      <div class="hint">Answers come only from your billing export, the Recommender API and Asset Inventory, and cite their source and time range. Savings are the API's own estimates.</div>
+      <div class="card">
+        <h2>Search one type <span id="res-count" class="badge"></span></h2>
+        <div class="filters">
+          <div><label for="res-type">Resource type</label>
+            <select id="res-type">
+              <option value="compute_instance" selected>Compute Engine VMs</option>
+              <option value="compute_disk">Persistent disks</option>
+              <option value="compute_address">IP addresses</option>
+              <option value="storage_bucket">Cloud Storage buckets</option>
+              <option value="bigquery_dataset">BigQuery datasets</option>
+              <option value="cloudsql_instance">Cloud SQL instances</option>
+              <option value="gke_cluster">GKE clusters</option>
+              <option value="cloud_run_service">Cloud Run services</option>
+              <option value="cloud_function">Cloud Functions (2nd gen)</option>
+              <option value="cloud_function_v1">Cloud Functions (1st gen)</option>
+            </select></div>
+          <div><label for="res-label-key">Label key (optional)</label><input id="res-label-key" maxlength="63" placeholder="env" autocomplete="off"></div>
+          <div><label for="res-label-value">Label value (optional)</label><input id="res-label-value" maxlength="63" placeholder="dev" autocomplete="off"></div>
+          <button class="primary" id="res-load">Search</button>
+        </div>
+        <div id="res-msg" class="hint" aria-live="polite"></div>
+        <div id="res-table"></div>
+        <div class="hint">From Cloud Asset Inventory (eventually consistent; first 25 results).</div>
+      </div>
+    </section>
+
+    <!-- Metrics -->
+    <section role="tabpanel" id="tab-metrics" aria-labelledby="tabbtn-metrics" hidden>
+      <div class="card">
+        <h2>Resource metrics</h2>
+        <div class="filters">
+          <div><label for="m-metric">Metric</label>
+            <select id="m-metric">
+              <option value="vm_cpu" selected>VM CPU utilization</option>
+              <option value="cloudsql_cpu">Cloud SQL CPU utilization</option>
+              <option value="bucket_size">Storage bucket size</option>
+            </select></div>
+          <div><label for="m-days">Window</label>
+            <select id="m-days">
+              <option value="1">Last day</option>
+              <option value="7" selected>Last 7 days</option>
+              <option value="14">Last 14 days</option>
+            </select></div>
+          <button id="m-load">Refresh</button>
+        </div>
+        <div id="m-msg" class="hint" aria-live="polite"></div>
+        <div id="m-body"></div>
+        <div class="hint">From Cloud Monitoring, daily aligned (UTC, complete days). Average is the mean of daily means; peak is the highest daily maximum. A metric appears only if the project has such resources and Monitoring has data for them.</div>
+      </div>
+    </section>
+
+    <!-- AI chat -->
+    <section role="tabpanel" id="tab-chat" aria-labelledby="tabbtn-chat" hidden>
+      <div class="card">
+        <h2>Ask about costs</h2>
+        <div class="chips">
+          <button class="chip" data-q="Top 5 cost drivers last month?">Top 5 cost drivers last month</button>
+          <button class="chip" data-q="Which projects grew the most week over week?">Projects growing week over week</button>
+          <button class="chip" data-q="Show idle VMs, disks and IPs and estimated savings.">Idle resources and savings</button>
+        </div>
+        <div id="log" aria-live="polite"></div>
+        <form class="ask" id="chat-form">
+          <input id="msg" maxlength="1000" placeholder="Ask a cost question..." autocomplete="off" aria-label="Your question">
+          <button class="primary" id="send">Ask</button>
+        </form>
+        <div class="counter" id="counter"></div>
+        <div class="hint">Answers come only from your billing export, the Recommender API and Asset Inventory, and cite their source and time range. Savings are the API's own estimates.</div>
+      </div>
+    </section>
+
+    <!-- Connection -->
+    <section role="tabpanel" id="tab-connection" aria-labelledby="tabbtn-connection" hidden>
+      <div class="card" id="onboard">
+        <h2>Customer project</h2>
+        <div class="grid3">
+          <div><label for="project">Project ID</label><input id="project" maxlength="30" placeholder="my-sandbox-project" autocomplete="off"></div>
+          <div><label for="sa">Read-only service account</label><input id="sa" maxlength="100" placeholder="finops-helper-ro@project.iam.gserviceaccount.com" autocomplete="off"></div>
+          <div><label for="table">Billing export table</label><input id="table" maxlength="250" placeholder="project.dataset.gcp_billing_export_v1_..." autocomplete="off"></div>
+        </div>
+        <p><button class="primary" id="connect">Connect and test</button></p>
+        <ul class="steps">
+          <li id="step-imp">Impersonate the read-only service account</li>
+          <li id="step-dry">Dry-run a partition-filtered query on the billing export</li>
+        </ul>
+        <div id="onboard-msg" class="hint"></div>
+        <div class="hint">Nothing secret is entered or stored. Access uses short-lived impersonated credentials and is read-only.</div>
+      </div>
     </section>
   </main>
+  <div id="tip" role="tooltip" hidden></div>
   <script src="{% static 'chat/app.js' %}"></script>
 </body>
 </html>

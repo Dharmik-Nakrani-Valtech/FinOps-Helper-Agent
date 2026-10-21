@@ -1,6 +1,6 @@
 # FinOps Helper (PoC)
 
-Natural-language GCP cost questions answered from BigQuery Billing Export data. Read-only, impersonation-based, fixed parameterized SQL (the LLM never writes SQL).
+A FinOps dashboard and AI chat for GCP: cost (BigQuery Billing Export), a full resource inventory (Cloud Asset Inventory), resource metrics (Cloud Monitoring) and recommendations (Recommender API). Read-only, impersonation-based, fixed parameterized SQL (the LLM never writes SQL). Every number comes from a real Google API; there is no demo or fake mode.
 
 ## Local dev (Phase 2)
 
@@ -10,43 +10,45 @@ py -3.12 -m venv .venv
 .venv\Scripts\python -m pytest; .venv\Scripts\ruff check .; .venv\Scripts\mypy
 ```
 
-### Run the agent with the fake backend
+### Run the agent in the ADK dev UI
+
+Set the `FINOPS_CUSTOMER_*` variables below, then:
 
 ```powershell
-$env:FINOPS_BACKEND = "fake"
 .venv\Scripts\adk web agent      # opens the ADK dev UI; needs Gemini access configured per ADK docs
 ```
 
-### Point at a sandbox dataset
+### Environment variables (ADK dev UI only; the web app takes these from the Connection tab)
 
 Environment variables (placeholders; never commit real values):
 
 | Variable | Meaning |
 |---|---|
-| `FINOPS_BACKEND` | `fake` (default) or `bigquery` |
 | `FINOPS_CUSTOMER_PROJECT_ID` | `<CUSTOMER_PROJECT_ID>`, runs the query jobs |
 | `FINOPS_CUSTOMER_SA_EMAIL` | read-only SA created by `terraform/modules/customer_onboarding` |
 | `FINOPS_BILLING_TABLE` | `<project>.<dataset>.<table>` of the standard usage cost export |
 | `FINOPS_MAX_BYTES_BILLED` | per-query cap, default 5 GiB |
 | `FINOPS_MODEL` | Gemini model id |
-| `FINOPS_RECOMMENDER_LOCATIONS` | Comma-separated zones/regions to query for recommendations, e.g. `<ZONE>,<REGION>` (required for `bigquery` backend) |
+| `FINOPS_RECOMMENDER_LOCATIONS` | Comma-separated zones/regions to query for recommendations, e.g. `<ZONE>,<REGION>` (required for recommendations) |
 
 Locally, run `gcloud auth application-default login` as a user granted tokenCreator on the read-only SA. No key files.
 
-### Run the web app locally (fake backend)
+### Run the web app locally
 
 ```powershell
-$env:DJANGO_DEBUG = "1"; $env:FINOPS_BACKEND = "fake"
+$env:DJANGO_DEBUG = "1"; $env:FINOPS_RECOMMENDER_LOCATIONS = "<ZONE>,<REGION>"
 cd web
 ..\.venv\Scripts\python manage.py migrate
 ..\.venv\Scripts\python manage.py createsuperuser   # local user for the login page
 $env:PYTHONPATH = "..\agent"; ..\.venv\Scripts\python manage.py runserver
 ```
-Open http://127.0.0.1:8000, sign in, and chat. The chat needs Gemini access (ADK docs); `POST /api/onboard` and `POST /api/chat` require login and the CSRF token. With `docker compose up --build` (needs `DEV_PASSWORD` in your shell) the same app runs on :8080.
+Open http://127.0.0.1:8000, sign in, open the **Connection** tab and connect a project (needs `gcloud auth application-default login` as a user with tokenCreator on the read-only SA), then use the Overview, Recommendations, Resources, Metrics and Ask AI tabs. The chat needs Gemini access (ADK docs); `POST /api/onboard` and `POST /api/chat` require login and the CSRF token. With `docker compose up --build` (needs `DEV_PASSWORD` in your shell) the same app runs on :8080.
 
 ### API
 - `POST /api/onboard` `{project_id, sa_email, billing_table}`: impersonates the SA and runs a dry-run query; stores nothing secret.
 - `POST /api/chat` `{message}` (max 1000 chars): returns `{answer, sources[]}`.
+- `GET /api/dashboard/spend?period=&group_by=&n=`, `GET /api/dashboard/trend?window=&group_by=`, `GET /api/dashboard/resources?asset_type=&limit=&label_key=&label_value=`: dashboard data from the same fixed-SQL billing tools and Asset Inventory (no LLM call). Throttle `FINOPS_DASHBOARD_RATE` (default 60/min). Spend and trend totals cover only the rows returned (`truncated` says when more groups exist).
+- `GET /api/dashboard/inventory?limit=` (all resources, any type, up to 500, with counts per type) and `GET /api/dashboard/metrics?metric=&days=&limit=` (`vm_cpu`, `cloudsql_cpu`, `bucket_size` from Cloud Monitoring; average of daily means and highest daily maximum).
 - `GET /api/recommendations`: idle VMs/disks/IPs plus rightsizing straight from the Recommender API (no LLM call); returns per-currency savings totals, partial errors and sources. Throttle `FINOPS_RECOMMENDATIONS_RATE` (default 10/min).
 - Deploy: `terraform/modules/platform` (Cloud Run, Artifact Registry, platform SA); image push is automated in Phase 5.
 
@@ -56,14 +58,14 @@ Open http://127.0.0.1:8000, sign in, and chat. The chat needs Gemini access (ADK
 
 ## Demo script (sandbox project)
 1. Follow `terraform/modules/customer_onboarding/README.md`: enable billing export to a sandbox dataset, apply the module, note the read-only SA email.
-2. Set `FINOPS_BACKEND=bigquery`, `FINOPS_CUSTOMER_PROJECT_ID`, `FINOPS_CUSTOMER_SA_EMAIL`, `FINOPS_BILLING_TABLE`, `FINOPS_RECOMMENDER_LOCATIONS`; run the web app (above) and sign in.
-3. Click **Connect** (or `POST /api/onboard`): expect "Impersonation and dry-run query succeeded".
+2. Set `FINOPS_RECOMMENDER_LOCATIONS`; run the web app (above) and sign in.
+3. In the **Connection** tab enter the project ID, read-only SA email and export table, then **Connect and test** (or `POST /api/onboard`): expect "Impersonation and dry-run query succeeded".
 4. Ask each question and check that the answer ends with a Source (data source + time range):
    - "Top 5 cost drivers last month?"
    - "Which projects grew the most week over week?"
    - "Show idle VMs/disks/IPs and estimated savings."
 5. Inspect the `finops.audit` log lines: tool, masked params, row count, bytes billed, latency.
-Use `FINOPS_BACKEND=fake` to rehearse the flow with synthetic data. Live results have not been verified yet; see `docs/ASSUMPTIONS.md`.
+Live results of the inventory and metrics tools have not been verified against a real project yet; see `docs/ASSUMPTIONS.md` (V23, V24).
 
 ## Layout
 See `terraform/modules/customer_onboarding/README.md` for the onboarding checklist and `docs/ASSUMPTIONS.md` for VERIFY items.

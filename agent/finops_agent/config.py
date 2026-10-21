@@ -21,7 +21,6 @@ DEFAULT_MODEL = "gemini-2.5-flash"  # unverified default (VERIFY V15)
 
 @dataclass(frozen=True)
 class Settings:
-    backend: str  # "bigquery" or "fake"
     customer_project_id: str
     customer_sa_email: str
     billing_table: str
@@ -51,18 +50,14 @@ def make_settings(
     locations: tuple[str, ...] | None = None,
 ) -> Settings:
     """Validate and build Settings for one customer; backend/limits/model come from the environment."""
-    backend = os.environ.get("FINOPS_BACKEND", "fake")
-    if backend not in {"bigquery", "fake"}:
-        raise ValueError("FINOPS_BACKEND must be 'bigquery' or 'fake'")
     if not PROJECT_ID_RE.match(project_id):
         raise ValueError("project ID is not valid")
     if not TABLE_RE.match(billing_table):
         raise ValueError("billing table must look like <project>.<dataset>.<table>")
-    if backend == "bigquery" and not SA_EMAIL_RE.match(sa_email):
+    if not SA_EMAIL_RE.match(sa_email):
         raise ValueError("service account email is not valid")
     if locations is None:
-        default_locs = "us-central1-a,us-central1" if backend == "fake" else ""
-        raw = os.environ.get("FINOPS_RECOMMENDER_LOCATIONS", default_locs)
+        raw = os.environ.get("FINOPS_RECOMMENDER_LOCATIONS", "")
         locations = tuple(x.strip() for x in raw.split(",") if x.strip())
     if not all(LOCATION_RE.match(x) for x in locations):
         raise ValueError("FINOPS_RECOMMENDER_LOCATIONS must be comma-separated GCP regions/zones")
@@ -70,7 +65,6 @@ def make_settings(
     if partition_mode not in {"ingestion", "usage_start_time"}:
         raise ValueError("FINOPS_PARTITION_MODE must be 'ingestion' or 'usage_start_time'")
     return Settings(
-        backend=backend,
         customer_project_id=project_id,
         customer_sa_email=sa_email,
         billing_table=billing_table,
@@ -86,20 +80,10 @@ def model_name() -> str:
     return os.environ.get("FINOPS_MODEL", DEFAULT_MODEL)
 
 
-def backend_is_fake() -> bool:
-    return os.environ.get("FINOPS_BACKEND", "fake") == "fake"
-
-
 def load_settings() -> Settings:
     override = _override.get()
     if override is not None:
         return override
-    if backend_is_fake():
-        return make_settings(
-            os.environ.get("FINOPS_CUSTOMER_PROJECT_ID", "fake-project-0001"),
-            os.environ.get("FINOPS_CUSTOMER_SA_EMAIL", ""),
-            os.environ.get("FINOPS_BILLING_TABLE", "fake-project-0001.billing.gcp_billing_export_v1_fake"),
-        )
     return make_settings(
         os.environ["FINOPS_CUSTOMER_PROJECT_ID"],
         os.environ["FINOPS_CUSTOMER_SA_EMAIL"],

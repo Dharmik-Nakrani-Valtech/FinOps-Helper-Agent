@@ -1,6 +1,9 @@
 from rest_framework import serializers
 
 from finops_agent.config import PROJECT_ID_RE, SA_EMAIL_RE, TABLE_RE
+from finops_agent.tools.assets import ASSET_TYPES, MAX_INVENTORY
+from finops_agent.tools.billing import PERIODS, WINDOWS
+from finops_agent.tools.metrics import MAX_DAYS, METRICS
 
 MAX_MESSAGE_LEN = 1000
 
@@ -28,3 +31,34 @@ class OnboardSerializer(serializers.Serializer):
 
 class ChatSerializer(serializers.Serializer):
     message = serializers.CharField(max_length=MAX_MESSAGE_LEN, trim_whitespace=True)
+
+
+GROUP_BY_CHOICES = ["service", "project", "sku"]  # label grouping needs a key; chat covers it
+
+
+class SpendQuerySerializer(serializers.Serializer):
+    period = serializers.ChoiceField(choices=list(PERIODS), default="last_30_days")
+    group_by = serializers.ChoiceField(choices=GROUP_BY_CHOICES, default="service")
+    n = serializers.IntegerField(min_value=1, max_value=25, default=10)
+
+
+class TrendQuerySerializer(serializers.Serializer):
+    window = serializers.ChoiceField(choices=sorted(WINDOWS), default="week_over_week")
+    group_by = serializers.ChoiceField(choices=GROUP_BY_CHOICES, default="service")
+
+
+class ResourcesQuerySerializer(serializers.Serializer):
+    asset_type = serializers.ChoiceField(choices=list(ASSET_TYPES), default="compute_instance")
+    limit = serializers.IntegerField(min_value=1, max_value=50, default=25)
+    label_key = serializers.CharField(max_length=63, required=False, allow_blank=True, default="")
+    label_value = serializers.CharField(max_length=63, required=False, allow_blank=True, default="")
+
+
+class InventoryQuerySerializer(serializers.Serializer):
+    limit = serializers.IntegerField(min_value=1, max_value=MAX_INVENTORY, default=MAX_INVENTORY)
+
+
+class MetricsQuerySerializer(serializers.Serializer):
+    metric = serializers.ChoiceField(choices=list(METRICS), default="vm_cpu")
+    days = serializers.IntegerField(min_value=1, max_value=MAX_DAYS, default=7)
+    limit = serializers.IntegerField(min_value=1, max_value=50, default=20)

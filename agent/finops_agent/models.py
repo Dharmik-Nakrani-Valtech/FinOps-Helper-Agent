@@ -113,3 +113,40 @@ class AssetSearchResult(BaseModel):
     asset_type: str
     resources: list[AssetResource]
     truncated: bool
+
+
+class TypeCount(BaseModel):
+    asset_type: str
+    count: int
+
+
+class InventoryResult(BaseModel):
+    ok: Literal[True] = True
+    data_source: str
+    total: int  # resources returned (capped; see truncated)
+    by_type: list[TypeCount]  # counts over the returned resources, most numerous first
+    resources: list[AssetResource]
+    truncated: bool
+    note: str = "Eventually consistent. Counts cover only the returned resources when truncated is true."
+
+
+class MetricResource(BaseModel):
+    name: str
+    labels: dict[str, str]
+    average: float  # mean of the daily means (fraction for CPU, bytes for sizes)
+    peak: float  # highest daily maximum
+    days_with_data: int
+
+
+class MetricsResult(BaseModel):
+    ok: Literal[True] = True
+    data_source: str
+    metric: str
+    description: str
+    unit: str  # "fraction" or "bytes"
+    time_range: TimeRange
+    resources: list[MetricResource]
+    truncated: bool
+    note: str = (
+        "Daily-aligned Cloud Monitoring values. CPU fractions can exceed 1.0. Several series per resource are summed."
+    )

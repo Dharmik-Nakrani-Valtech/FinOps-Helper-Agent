@@ -11,7 +11,6 @@ TABLE = "demo-sandbox-0001.billing.gcp_billing_export_v1_test"
 
 @pytest.fixture
 def bq(monkeypatch):
-    monkeypatch.setenv("FINOPS_BACKEND", "bigquery")
     monkeypatch.setenv("FINOPS_CUSTOMER_PROJECT_ID", "demo-sandbox-0001")
     monkeypatch.setenv("FINOPS_CUSTOMER_SA_EMAIL", "finops-ro@demo-sandbox-0001.iam.gserviceaccount.com")
     monkeypatch.setenv("FINOPS_BILLING_TABLE", TABLE)
@@ -169,10 +168,9 @@ def test_invalid_partition_mode_rejected(monkeypatch):
 
 
 def test_agent_imports_without_customer_env(monkeypatch):
-    """Cloud Run sets FINOPS_BACKEND=bigquery but no per-customer variables; importing must not require them."""
+    """Cloud Run sets no per-customer variables; importing the agent must not require them."""
     import importlib
 
-    monkeypatch.setenv("FINOPS_BACKEND", "bigquery")
     for var in ("FINOPS_CUSTOMER_PROJECT_ID", "FINOPS_CUSTOMER_SA_EMAIL", "FINOPS_BILLING_TABLE"):
         monkeypatch.delenv(var, raising=False)
     import finops_agent.agent as agent_module

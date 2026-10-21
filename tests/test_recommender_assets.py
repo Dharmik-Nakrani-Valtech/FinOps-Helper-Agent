@@ -10,7 +10,6 @@ from finops_agent.tools import _api, assets, recommender
 
 @pytest.fixture
 def env(monkeypatch):
-    monkeypatch.setenv("FINOPS_BACKEND", "bigquery")
     monkeypatch.setenv("FINOPS_CUSTOMER_PROJECT_ID", "demo-sandbox-0001")
     monkeypatch.setenv("FINOPS_CUSTOMER_SA_EMAIL", "finops-ro@demo-sandbox-0001.iam.gserviceaccount.com")
     monkeypatch.setenv("FINOPS_BILLING_TABLE", "demo-sandbox-0001.billing.tbl")

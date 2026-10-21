@@ -36,6 +36,17 @@ module "platform" {
   github_repository = var.github_repository
 }
 
+# Optional: create the billing export dataset. The export itself is still enabled by hand (see the module README).
+module "billing_export" {
+  count  = var.create_billing_dataset ? 1 : 0
+  source = "../../modules/billing_export"
+
+  project_id         = coalesce(var.billing_export_project_id, var.customer_project_id)
+  dataset_id         = var.billing_export_dataset_id
+  location           = var.billing_export_location
+  billing_account_id = var.billing_account_id
+}
+
 module "customer_onboarding" {
   source = "../../modules/customer_onboarding"
 
@@ -43,10 +54,16 @@ module "customer_onboarding" {
   platform_sa_email         = var.platform_sa_email
   billing_export_project_id = var.billing_export_project_id
   billing_export_dataset_id = var.billing_export_dataset_id
+
+  depends_on = [module.billing_export]
 }
 
 output "readonly_sa_email" {
   value = module.customer_onboarding.readonly_sa_email
+}
+
+output "expected_billing_table" {
+  value = var.create_billing_dataset ? module.billing_export[0].expected_billing_table : null
 }
 
 output "service_url" {

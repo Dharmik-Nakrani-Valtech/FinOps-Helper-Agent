@@ -66,3 +66,21 @@ variable "platform_image" {
   type        = string
   default     = "us-docker.pkg.dev/cloudrun/container/hello"
 }
+
+variable "create_billing_dataset" {
+  description = "Create the billing export dataset with Terraform (the export itself is still enabled in Cloud Console)."
+  type        = bool
+  default     = false
+}
+
+variable "billing_export_location" {
+  description = "Location of the billing export dataset (used when create_billing_dataset = true)."
+  type        = string
+  default     = "EU"
+}
+
+variable "billing_account_id" {
+  description = "Optional billing account ID, only used to print the expected export table name."
+  type        = string
+  default     = null
+}

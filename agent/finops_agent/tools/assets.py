@@ -7,10 +7,11 @@ from typing import Any
 
 from ..audit import mask_text
 from ..config import PROJECT_ID_RE, load_settings
-from ..models import AssetResource, AssetSearchResult, ToolError
+from ..models import AssetResource, AssetSearchResult, InventoryResult, ToolError, TypeCount
 from ._api import call_api, get_asset_client
 
 MAX_RESULTS = 50
+MAX_INVENTORY = 500  # also the Asset API's maximum page size
 LABEL_KEY_RE = re.compile(r"^[a-z][a-z0-9_-]{0,62}$")
 LABEL_VALUE_RE = re.compile(r"^[a-z0-9_-]{1,63}$")
 
@@ -104,4 +105,58 @@ def find_resources(
         asset_type=ASSET_TYPES[asset_type],
         resources=found,
         truncated=len(found) >= limit,
+    ).model_dump(mode="json")
+
+
+def get_inventory(limit: int = MAX_INVENTORY) -> dict[str, Any]:
+    """Inventory of ALL resources in the onboarded project, any type, via Cloud Asset Inventory.
+
+    Args:
+        limit: 1 to 500 resources.
+
+    Returns counts per asset type plus the resources (name, type, location, state, labels). When truncated is
+    true there are more resources than returned and the counts cover only the returned ones.
+    """
+    settings = load_settings()
+    project = settings.customer_project_id
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_INVENTORY:
+        return _err("INVALID_PARAM", f"limit must be an integer between 1 and {MAX_INVENTORY}")
+    if not PROJECT_ID_RE.match(project):
+        return _err("INVALID_PARAM", "project is not a valid project ID")
+    client = get_asset_client(settings)
+
+    def run() -> list[AssetResource]:
+        pager = client.search_all_resources(
+            request={"scope": f"projects/{project}", "query": "", "page_size": MAX_INVENTORY}
+        )
+        out: list[AssetResource] = []
+        for res in pager:
+            out.append(
+                AssetResource(
+                    name=res.name,
+                    asset_type=res.asset_type,
+                    display_name=res.display_name,
+                    location=res.location,
+                    state=res.state,
+                    labels=dict(res.labels),
+                )
+            )
+            if len(out) > limit:  # one extra row tells us there is more
+                break
+        return out
+
+    found = call_api(tool="get_inventory", audit_params={"project": project, "limit": limit}, fn=run)
+    if isinstance(found, ToolError):
+        return found.model_dump(mode="json")
+    truncated = len(found) > limit
+    resources = found[:limit]
+    counts: dict[str, int] = {}
+    for r in resources:
+        counts[r.asset_type] = counts.get(r.asset_type, 0) + 1
+    return InventoryResult(
+        data_source=f"Cloud Asset Inventory searchAllResources ({mask_text(project)})",
+        total=len(resources),
+        by_type=[TypeCount(asset_type=t, count=c) for t, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))],
+        resources=resources,
+        truncated=truncated,
     ).model_dump(mode="json")

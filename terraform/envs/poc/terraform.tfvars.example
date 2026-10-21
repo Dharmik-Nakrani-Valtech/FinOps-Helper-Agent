@@ -1,3 +1,7 @@
 customer_project_id       = "<CUSTOMER_PROJECT_ID>"
 platform_sa_email         = "<PLATFORM_SA_EMAIL>"
 billing_export_dataset_id = "<BILLING_EXPORT_DATASET>"
+# Optional: let Terraform create that dataset (enabling the export itself stays manual).
+# create_billing_dataset  = true
+# billing_export_location = "EU"
+# billing_account_id      = "<BILLING_ACCOUNT_ID>" # only prints the expected export table name

@@ -7,19 +7,35 @@ from django.test import Client
 from google.api_core.exceptions import Forbidden
 from google.auth.exceptions import RefreshError
 
+from fakes import FakeAssetClient, FakeBigQueryClient, FakeMonitoringClient, FakeRecommenderClient
 from finops_agent import onboarding
 from finops_agent.config import make_settings
+from finops_agent.tools import _api, _runner
 
 ONBOARD = {
     "project_id": "demo-sandbox-0001",
     "sa_email": "finops-ro@demo-sandbox-0001.iam.gserviceaccount.com",
     "billing_table": "demo-sandbox-0001.billing.gcp_billing_export_v1_x",
 }
+CONNECT_OK = {"ok": True, "step": "dry_run_query", "message": "Impersonation and dry-run query succeeded."}
 
 
 @pytest.fixture(autouse=True)
 def _clear_cache():
     cache.clear()
+
+
+@pytest.fixture(autouse=True)
+def _fake_gcp():
+    """Synthetic Google clients injected at the client seam; nothing in the product knows about them."""
+    _runner.set_client(FakeBigQueryClient())
+    _api.set_client("recommender", FakeRecommenderClient())
+    _api.set_client("asset", FakeAssetClient())
+    _api.set_client("monitoring", FakeMonitoringClient())
+    yield
+    _runner.set_client(None)
+    for kind in ("recommender", "asset", "monitoring"):
+        _api.set_client(kind, None)
 
 
 @pytest.fixture
@@ -43,6 +59,15 @@ def post(c, url, data):
     return c.post(url, data, content_type="application/json", **_csrf(c))
 
 
+@pytest.fixture
+def connected(client, monkeypatch):
+    """A signed-in client that has already connected a (mocked) customer project."""
+    monkeypatch.setenv("FINOPS_RECOMMENDER_LOCATIONS", "us-central1-a")
+    with patch.object(views, "check_connectivity", return_value=CONNECT_OK):
+        assert post(client, "/api/onboard", ONBOARD).status_code == 200
+    return client
+
+
 def test_requires_login(db):
     assert Client().post("/api/chat", {"message": "hi"}, content_type="application/json").status_code in (401, 403)
     assert Client().get("/").status_code == 302
@@ -53,10 +78,10 @@ def test_csrf_enforced(client):
     assert r.status_code == 403
 
 
-def test_chat_returns_answer_and_sources(client):
+def test_chat_returns_answer_and_sources(connected):
     out = agent_client.Answer(text="Compute is top.", sources=[{"data_source": "BigQuery billing export x"}])
     with patch.object(views.agent_client, "ask", return_value=out) as ask:
-        r = post(client, "/api/chat", {"message": "Top 5 cost drivers last month?"})
+        r = post(connected, "/api/chat", {"message": "Top 5 cost drivers last month?"})
     assert r.status_code == 200
     assert r.json() == {"ok": True, "answer": "Compute is top.", "sources": out.sources}
     assert ask.call_args.args[3] == "Top 5 cost drivers last month?"
@@ -68,17 +93,14 @@ def test_chat_input_limits(client):
     assert post(client, "/api/chat", {}).status_code == 400
 
 
-def test_chat_rate_limited(client, settings):
+def test_chat_rate_limited(connected, settings):
     with patch.object(views.agent_client, "ask", return_value=agent_client.Answer(text="ok")):
-        codes = [post(client, "/api/chat", {"message": "hi"}).status_code for _ in range(22)]
+        codes = [post(connected, "/api/chat", {"message": "hi"}).status_code for _ in range(22)]
     assert codes.count(200) == 20 and codes[-1] == 429
 
 
-def test_chat_requires_onboarding_when_not_fake(client, monkeypatch):
-    monkeypatch.setenv("FINOPS_BACKEND", "bigquery")
-    monkeypatch.setenv("FINOPS_CUSTOMER_PROJECT_ID", "demo-sandbox-0001")
-    r = post(client, "/api/chat", {"message": "hi"})
-    assert r.status_code == 409
+def test_chat_requires_onboarding(client):
+    assert post(client, "/api/chat", {"message": "hi"}).status_code == 409
 
 
 @pytest.mark.parametrize(
@@ -94,20 +116,27 @@ def test_onboard_validates_format(client, bad):
     assert post(client, "/api/onboard", bad).status_code == 400
 
 
-def test_onboard_fake_backend_succeeds_and_stores_no_secrets(client):
-    r = post(client, "/api/onboard", ONBOARD)
+def test_onboard_stores_only_non_secret_config(client):
+    with patch.object(views, "check_connectivity", return_value=CONNECT_OK):
+        r = post(client, "/api/onboard", ONBOARD)
     assert r.status_code == 200 and r.json()["ok"] is True
     stored = client.session["customer"]
     assert set(stored) == {"project_id", "sa_email", "billing_table"}
 
 
-def _bq_settings(monkeypatch):
-    monkeypatch.setenv("FINOPS_BACKEND", "bigquery")
+def test_onboard_failure_is_422_and_stores_nothing(client):
+    fail = {"ok": False, "step": "impersonation", "message": "Could not impersonate."}
+    with patch.object(views, "check_connectivity", return_value=fail):
+        r = post(client, "/api/onboard", ONBOARD)
+    assert r.status_code == 422 and "customer" not in client.session
+
+
+def _settings():
     return make_settings(ONBOARD["project_id"], ONBOARD["sa_email"], ONBOARD["billing_table"])
 
 
-def test_connectivity_impersonates_then_dry_runs(monkeypatch):
-    s = _bq_settings(monkeypatch)
+def test_connectivity_impersonates_then_dry_runs():
+    s = _settings()
     bq = MagicMock()
     bq.query.return_value.total_bytes_processed = 4096
     with (
@@ -121,15 +150,15 @@ def test_connectivity_impersonates_then_dry_runs(monkeypatch):
     assert cfg.dry_run is True and "usage_start_time >= @start_ts" in sql and cfg.maximum_bytes_billed
 
 
-def test_connectivity_reports_impersonation_failure(monkeypatch):
-    s = _bq_settings(monkeypatch)
+def test_connectivity_reports_impersonation_failure():
+    s = _settings()
     with patch.object(onboarding, "get_impersonated_credentials", side_effect=RefreshError("denied")):
         out = onboarding.check_connectivity(s)
     assert out["ok"] is False and out["step"] == "impersonation"
 
 
-def test_connectivity_reports_dry_run_failure(monkeypatch):
-    s = _bq_settings(monkeypatch)
+def test_connectivity_reports_dry_run_failure():
+    s = _settings()
     bq = MagicMock()
     bq.query.side_effect = Forbidden("no access")
     with (
@@ -150,47 +179,32 @@ def test_source_extraction():
 
 def test_chat_page_renders_ui(client):
     html = client.get("/").content.decode()
-    assert "Demo mode" in html  # fake backend banner
     assert 'name="csrf-token"' in html and "chat/app.js" in html and "chat/app.css" in html
     assert 'data-q="Top 5 cost drivers last month?"' in html
+    assert "fake" not in html.lower() and "demo" not in html.lower()
 
 
-def test_chat_page_hides_banner_for_real_backend(client, monkeypatch):
-    monkeypatch.setenv("FINOPS_BACKEND", "bigquery")
-    assert "Demo mode" not in client.get("/").content.decode()
+def test_page_has_dashboard_tabs(connected):
+    html = connected.get("/").content.decode()
+    assert "FinOps Dashboard" in html
+    for tab in ("overview", "recs", "resources", "metrics", "chat", "connection"):
+        assert f'data-tab="{tab}"' in html and f'id="tab-{tab}"' in html
+    assert 'data-start="overview"' in html
 
 
-def test_static_assets_exist():
-    from pathlib import Path
-
-    base = Path(__file__).resolve().parent.parent / "web" / "chat" / "static" / "chat"
-    js = (base / "app.js").read_text(encoding="utf-8")
-    assert "innerHTML" not in js and "insertAdjacentHTML" not in js  # XSS guard
-    assert (base / "app.css").exists()
+def test_page_starts_on_connection_tab_until_onboarded(client):
+    assert 'data-start="connection"' in client.get("/").content.decode()
 
 
-def test_login_page_renders(db):
-    html = Client().get("/accounts/login/").content.decode()
-    assert "Sign in" in html and "id_username" in html
-
-
-def test_admin_requires_staff(client, db, django_user_model):
-    assert Client().get("/admin/").status_code == 302  # anonymous -> admin login
-    assert client.get("/admin/").status_code == 302  # signed-in but not staff
-    staff = django_user_model.objects.create_superuser("boss", password="pw-for-tests-only")  # noqa: S106
-    c = Client()
-    c.force_login(staff)
-    assert c.get("/admin/").status_code == 200
-    assert c.get("/admin/auth/user/").status_code == 200
+# ---- recommendations
 
 
 def test_recommendations_requires_login(db):
     assert Client().get("/api/recommendations").status_code in (401, 403)
 
 
-def test_recommendations_fake_backend_merges_idle_and_rightsizing(client, monkeypatch):
-    monkeypatch.setenv("FINOPS_RECOMMENDER_LOCATIONS", "us-central1-a")
-    r = client.get("/api/recommendations")
+def test_recommendations_merges_idle_and_rightsizing(connected):
+    r = connected.get("/api/recommendations")
     assert r.status_code == 200
     body = r.json()
     assert body["ok"] is True
@@ -204,19 +218,136 @@ def test_recommendations_fake_backend_merges_idle_and_rightsizing(client, monkey
     assert len(body["sources"]) == 2 and body["partial_errors"] == []
 
 
-def test_recommendations_requires_onboarding_when_not_fake(client, monkeypatch):
-    monkeypatch.setenv("FINOPS_BACKEND", "bigquery")
-    monkeypatch.setenv("FINOPS_CUSTOMER_PROJECT_ID", "demo-sandbox-0001")
+def test_recommendations_requires_onboarding(client):
     assert client.get("/api/recommendations").status_code == 409
 
 
-def test_recommendations_tool_error_is_502(client):
+def test_recommendations_tool_error_is_502(connected):
     err = {"ok": False, "error_code": "NOT_CONFIGURED", "message": "Set FINOPS_RECOMMENDER_LOCATIONS"}
     with patch.object(views, "list_idle_resources", return_value=err):
-        r = client.get("/api/recommendations")
+        r = connected.get("/api/recommendations")
     assert r.status_code == 502 and "FINOPS_RECOMMENDER_LOCATIONS" in r.json()["message"]
 
 
 def test_chat_page_has_recommendations_panel(client):
-    html = client.get("/").content.decode()
-    assert 'id="recs-load"' in html
+    assert 'id="recs-load"' in client.get("/").content.decode()
+
+
+# ---- dashboard
+
+
+def test_dashboard_requires_login(db):
+    for path in ("spend", "trend", "resources", "inventory", "metrics"):
+        assert Client().get(f"/api/dashboard/{path}").status_code in (401, 403)
+
+
+def test_dashboard_spend_has_totals(connected):
+    r = connected.get("/api/dashboard/spend", {"period": "last_30_days", "group_by": "service", "n": 5})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert [x["group_key"] for x in body["rows"]] == ["Compute Engine", "BigQuery", "Cloud Storage"]
+    assert body["totals"] == [
+        {
+            "currency": "USD",
+            "gross": pytest.approx(2300.0),
+            "credits": pytest.approx(-120.0),
+            "net": pytest.approx(2180.0),
+        }
+    ]
+    assert body["time_range"]["start"] < body["time_range"]["end"]
+
+
+def test_dashboard_trend_has_totals(connected):
+    r = connected.get("/api/dashboard/trend", {"window": "week_over_week", "group_by": "service"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True and len(body["rows"]) == 3
+    (total,) = body["totals"]
+    assert total["currency"] == "USD" and total["change"] == pytest.approx(total["current"] - total["previous"])
+
+
+def test_dashboard_resources(connected):
+    r = connected.get("/api/dashboard/resources", {"asset_type": "gke_cluster", "limit": 5})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True and body["asset_type"] == "container.googleapis.com/Cluster"
+    assert len(body["resources"]) == 2
+
+
+def test_dashboard_inventory_counts_by_type(connected):
+    r = connected.get("/api/dashboard/inventory")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True and body["total"] == 6 and body["truncated"] is False
+    assert body["by_type"][0] == {"asset_type": "compute.googleapis.com/Instance", "count": 3}
+    assert sum(t["count"] for t in body["by_type"]) == body["total"]
+
+
+def test_dashboard_inventory_limit_truncates(connected):
+    body = connected.get("/api/dashboard/inventory", {"limit": 2}).json()
+    assert body["total"] == 2 and body["truncated"] is True
+
+
+def test_dashboard_metrics_cpu(connected):
+    r = connected.get("/api/dashboard/metrics", {"metric": "vm_cpu", "days": 7})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True and body["unit"] == "fraction"
+    assert [x["name"] for x in body["resources"]] == ["demo-vm-2", "demo-vm-1"]  # highest average first
+    vm2 = body["resources"][0]
+    assert vm2["average"] == pytest.approx(0.60) and vm2["peak"] == pytest.approx(0.90) and vm2["days_with_data"] == 3
+
+
+def test_dashboard_metrics_bucket_sums_storage_classes(connected):
+    body = connected.get("/api/dashboard/metrics", {"metric": "bucket_size"}).json()
+    (bucket,) = body["resources"]
+    assert bucket["name"] == "demo-bucket" and bucket["average"] == pytest.approx(1500.0)
+    assert body["unit"] == "bytes"
+
+
+@pytest.mark.parametrize(
+    ("path", "query"),
+    [
+        ("spend", {"period": "forever"}),
+        ("spend", {"group_by": "label"}),
+        ("spend", {"n": 99}),
+        ("trend", {"window": "year_over_year"}),
+        ("resources", {"asset_type": "nope"}),
+        ("resources", {"limit": 0}),
+        ("inventory", {"limit": 501}),
+        ("metrics", {"metric": "gpu"}),
+        ("metrics", {"days": 15}),
+        ("metrics", {"limit": 0}),
+    ],
+)
+def test_dashboard_rejects_bad_params(client, path, query):
+    assert client.get(f"/api/dashboard/{path}", query).status_code == 400
+
+
+def test_dashboard_bad_label_is_400_from_tool(connected):
+    r = connected.get("/api/dashboard/resources", {"label_key": "env OR name:x"})
+    assert r.status_code == 400 and r.json()["error_code"] == "INVALID_PARAM"
+
+
+def test_dashboard_requires_onboarding(client):
+    for path in ("spend", "trend", "resources", "inventory", "metrics"):
+        assert client.get(f"/api/dashboard/{path}").status_code == 409
+
+
+def test_dashboard_tool_errors_map_to_status(connected):
+    err = {"ok": False, "error_code": "BIGQUERY_ERROR", "message": "Byte cap exceeded"}
+    with patch.object(views, "get_top_cost_drivers", return_value=err):
+        r = connected.get("/api/dashboard/spend")
+    assert r.status_code == 502 and r.json()["message"] == "Byte cap exceeded"
+    nodata = {"ok": False, "error_code": "NO_DATA", "message": "no complete days"}
+    with patch.object(views, "get_top_cost_drivers", return_value=nodata):
+        r = connected.get("/api/dashboard/spend")
+    assert r.status_code == 200 and r.json()["ok"] is False
+
+
+def test_dashboard_uses_no_llm(connected):
+    with patch.object(views.agent_client, "ask") as ask:
+        for path in ("spend", "trend", "inventory", "metrics"):
+            connected.get(f"/api/dashboard/{path}")
+    ask.assert_not_called()

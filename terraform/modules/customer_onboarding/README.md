@@ -28,7 +28,7 @@ module "customer_onboarding" {
 
 ## Customer onboarding checklist (one page)
 
-1. [ ] **Billing export (manual, not retroactive):** Cloud Console > Billing > Billing export > enable *Standard usage cost* export to a BigQuery dataset. Data is only exported from the moment it is enabled, so enable it first.
+1. [ ] **Billing export (manual, not retroactive):** (the dataset can be created with `modules/billing_export`; enabling the export itself cannot) Cloud Console > Billing > Billing export > enable *Standard usage cost* export to a BigQuery dataset. Data is only exported from the moment it is enabled, so enable it first.
 2. [ ] Note the export project and dataset ID (`<BILLING_EXPORT_DATASET>`); wait for the first tables to appear (can take hours).
 3. [ ] Obtain `<PLATFORM_SA_EMAIL>` from the FinOps Helper operator.
 4. [ ] Ensure the applier has: project IAM admin, service account admin, service usage admin, and BigQuery dataset admin on the export dataset.

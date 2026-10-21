@@ -32,9 +32,6 @@ def check_connectivity(settings: Settings) -> dict[str, Any]:
         )
         return {"ok": ok, "step": step, "message": message, **extra}
 
-    if settings.backend == "fake":
-        return done(True, "fake_backend", "Fake backend: no cloud calls were made.")
-
     try:  # step 1: impersonation (mints a short-lived token; nothing is stored)
         creds = get_impersonated_credentials(settings.customer_sa_email)
         creds.refresh(Request())  # type: ignore[no-untyped-call]

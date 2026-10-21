@@ -20,7 +20,7 @@ _client_override: Any = None
 
 
 def set_client(client: Any) -> None:
-    """Inject a client (tests, fake backend). Pass None to reset."""
+    """Inject a client (tests). Pass None to reset."""
     global _client_override
     _client_override = client
     _real_client.cache_clear()
@@ -37,10 +37,6 @@ def _real_client(project: str, sa_email: str) -> bigquery.Client:
 def get_client(settings: Settings) -> Any:
     if _client_override is not None:
         return _client_override
-    if settings.backend == "fake":
-        from ..fake_backend import FakeBigQueryClient
-
-        return FakeBigQueryClient()
     return _real_client(settings.customer_project_id, settings.customer_sa_email)
 
 

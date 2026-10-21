@@ -18,13 +18,14 @@ _overrides: dict[str, Any] = {}
 
 
 def set_client(kind: str, client: Any) -> None:
-    """Inject a client for 'recommender' or 'asset' (tests). Pass None to reset."""
+    """Inject a client for 'recommender', 'asset' or 'monitoring' (tests). Pass None to reset."""
     if client is None:
         _overrides.pop(kind, None)
     else:
         _overrides[kind] = client
     _real_recommender.cache_clear()
     _real_asset.cache_clear()
+    _real_monitoring.cache_clear()
 
 
 @lru_cache(maxsize=4)
@@ -43,24 +44,30 @@ def _real_asset(project: str, sa_email: str) -> Any:
     return asset_v1.AssetServiceClient(credentials=creds, client_options={"quota_project_id": project})
 
 
+@lru_cache(maxsize=4)
+def _real_monitoring(project: str, sa_email: str) -> Any:
+    from google.cloud import monitoring_v3
+
+    creds = get_impersonated_credentials(sa_email, scopes=(CLOUD_PLATFORM_SCOPE,))
+    return monitoring_v3.MetricServiceClient(credentials=creds, client_options={"quota_project_id": project})
+
+
 def get_recommender_client(settings: Settings) -> Any:
     if "recommender" in _overrides:
         return _overrides["recommender"]
-    if settings.backend == "fake":
-        from ..fake_backend import FakeRecommenderClient
-
-        return FakeRecommenderClient()
     return _real_recommender(settings.customer_project_id, settings.customer_sa_email)
 
 
 def get_asset_client(settings: Settings) -> Any:
     if "asset" in _overrides:
         return _overrides["asset"]
-    if settings.backend == "fake":
-        from ..fake_backend import FakeAssetClient
-
-        return FakeAssetClient()
     return _real_asset(settings.customer_project_id, settings.customer_sa_email)
+
+
+def get_monitoring_client(settings: Settings) -> Any:
+    if "monitoring" in _overrides:
+        return _overrides["monitoring"]
+    return _real_monitoring(settings.customer_project_id, settings.customer_sa_email)
 
 
 def call_api[T](*, tool: str, audit_params: dict[str, Any], fn: Callable[[], list[T]]) -> list[T] | ToolError:

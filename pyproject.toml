@@ -15,6 +15,7 @@ dependencies = [
     "google-cloud-bigquery>=3.25",
     "google-cloud-recommender>=2.15",
     "google-cloud-asset>=3.26",
+    "google-cloud-monitoring>=2.22",
     "pydantic>=2.7",
     "django>=5.1",
     "djangorestframework>=3.15",

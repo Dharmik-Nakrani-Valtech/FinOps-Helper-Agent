@@ -143,6 +143,7 @@ function renderSources(container, sources) {
 let busy = false;
 async function ask(message) {
   if (busy || !message.trim()) return;
+  showTab("chat");
   busy = true; sendBtn.disabled = true;
   addMessage("user", message);
   const pending = addMessage("bot typing", "Thinking");
@@ -193,6 +194,8 @@ $("connect").addEventListener("click", async () => {
   if (status === 200 && data.ok) {
     setStep("step-imp", "ok"); setStep("step-dry", "ok");
     $("conn-badge").textContent = "connected"; $("conn-badge").className = "badge ok";
+    loaded.overview = loaded.recs = loaded.resources = loaded.metrics = false; // new project: reload every view
+    showTab("overview");
     msg.textContent = data.message + (data.estimated_bytes_scanned != null ? ` (dry-run would scan ${data.estimated_bytes_scanned} bytes)` : "");
   } else if (status === 422 && data.step) {
     setStep("step-imp", data.step === "impersonation" ? "fail" : "ok");
@@ -254,3 +257,421 @@ $("recs-load").addEventListener("click", async () => {
   else { $("recs-table").replaceChildren(); $("recs-msg").textContent = describeError(r.status, data); }
   btn.disabled = false;
 });
+
+/* ---------- tabs ---------- */
+const TABS = ["overview", "recs", "resources", "metrics", "chat", "connection"];
+const loaded = {};
+
+function showTab(name) {
+  if (!TABS.includes(name)) name = "overview";
+  TABS.forEach((t) => {
+    $(`tab-${t}`).hidden = t !== name;
+    const b = $(`tabbtn-${t}`);
+    b.setAttribute("aria-selected", t === name ? "true" : "false");
+    b.tabIndex = t === name ? 0 : -1;
+  });
+  hideTip();
+  if (name === "overview" && !loaded.overview) loadOverview();
+  if (name === "recs" && !loaded.recs) { loaded.recs = true; $("recs-load").click(); }
+  if (name === "resources" && !loaded.resources) { loaded.resources = true; loadInventory(); loadResources(); }
+  if (name === "metrics" && !loaded.metrics) { loaded.metrics = true; loadMetrics(); }
+}
+
+document.querySelectorAll("nav.tabs button").forEach((b, i, all) => {
+  b.addEventListener("click", () => showTab(b.dataset.tab));
+  b.addEventListener("keydown", (e) => {
+    const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+    if (!step) return;
+    const next = all[(i + step + all.length) % all.length];
+    next.focus(); showTab(next.dataset.tab);
+  });
+});
+
+/* ---------- helpers ---------- */
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+const nf = new Intl.NumberFormat("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const money2 = (v, cur) => `${nf.format(v)} ${cur || ""}`.trim();
+const signed = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + nf.format(Math.abs(v));
+
+async function getJson(url, params) {
+  const qs = new URLSearchParams(params).toString();
+  const r = await fetch(qs ? `${url}?${qs}` : url, { credentials: "same-origin" });
+  let data = {};
+  try { data = await r.json(); } catch (_) { /* non-JSON error page */ }
+  return { status: r.status, data };
+}
+
+/* One tooltip for every mark: the value leads, the label follows. Always built with textContent. */
+const tip = $("tip");
+function showTip(target, value, label) {
+  tip.replaceChildren(el("strong", null, value), el("span", null, label));
+  tip.hidden = false;
+  const r = target.getBoundingClientRect();
+  const x = Math.min(r.left + 12, window.innerWidth - tip.offsetWidth - 8);
+  const below = r.bottom + 6 + tip.offsetHeight < window.innerHeight;
+  tip.style.left = `${Math.max(8, x)}px`;
+  tip.style.top = `${below ? r.bottom + 6 : r.top - tip.offsetHeight - 6}px`;
+}
+function hideTip() { tip.hidden = true; }
+function attachTip(row, value, label) {
+  row.tabIndex = 0;
+  row.setAttribute("aria-label", `${label}: ${value}`);
+  row.addEventListener("pointerenter", () => showTip(row, value, label));
+  row.addEventListener("pointerleave", hideTip);
+  row.addEventListener("focus", () => showTip(row, value, label));
+  row.addEventListener("blur", hideTip);
+}
+
+function dataTable(headers, rows) {
+  const det = el("details", "chart-table");
+  det.append(el("summary", null, "Table view"));
+  const t = el("table", "data-table");
+  const head = el("tr");
+  headers.forEach((h) => head.append(el("th", null, h)));
+  t.append(head);
+  rows.forEach((r) => {
+    const tr = el("tr");
+    r.forEach((c, i) => tr.append(el("td", i === 0 ? "" : "num", c)));
+    t.append(tr);
+  });
+  det.append(t);
+  return det;
+}
+
+function groupByCurrency(rows) {
+  const m = new Map();
+  rows.forEach((r) => { if (!m.has(r.currency)) m.set(r.currency, []); m.get(r.currency).push(r); });
+  return m;
+}
+
+/* ---------- overview ---------- */
+function tile(label, value, unit, detail, hero) {
+  const t = el("div", hero ? "tile hero" : "tile");
+  t.append(el("div", "k", label));
+  const v = el("div", "v", value);
+  if (unit) v.append(el("small", null, unit));
+  t.append(v);
+  if (detail) t.append(el("div", "d", detail));
+  return t;
+}
+
+function renderKpis(spend, trend) {
+  const box = $("kpis");
+  box.replaceChildren();
+  const shown = spend.rows.length;
+  const scope = spend.truncated ? `top ${shown} ${spend.group_by}s only` : `all ${shown} ${spend.group_by}s`;
+  const totals = spend.totals || [];
+  totals.forEach((t, i) => {
+    box.append(tile(`Net cost (${scope})`, nf.format(t.net), t.currency,
+      `Gross ${money2(t.gross, t.currency)}, credits ${money2(t.credits, t.currency)}`, i === 0));
+  });
+  const top = spend.rows[0];
+  if (top) {
+    const total = totals.find((t) => t.currency === top.currency);
+    const share = total && total.net > 0 ? ` (${((top.net_cost / total.net) * 100).toFixed(0)}% of shown)` : "";
+    box.append(tile(`Largest ${spend.group_by}`, top.group_key, "", `${money2(top.net_cost, top.currency)}${share}`));
+  }
+  if (trend) {
+    const up = trend.rows.filter((r) => r.change > 0)[0];
+    if (up) {
+      box.append(tile("Biggest increase", up.group_key, "",
+        `▲ ${signed(up.change)} ${up.currency}` + (up.change_pct == null ? " (new)" : ` (${signed(up.change_pct)}%)`)));
+    }
+    (trend.totals || []).forEach((t) => {
+      box.append(tile("Change vs previous period", signed(t.change), t.currency,
+        `${money2(t.current, t.currency)} now vs ${money2(t.previous, t.currency)} before (shown rows)`));
+    });
+  }
+}
+
+function renderSpendChart(spend) {
+  const box = $("chart-spend");
+  box.replaceChildren();
+  if (!spend.rows.length) { box.append(el("div", "hint", "No cost rows for this period.")); return; }
+  const multi = groupByCurrency(spend.rows);
+  multi.forEach((rows, cur) => {
+    if (multi.size > 1) box.append(el("div", "cur-title", cur));
+    const total = rows.reduce((a, r) => a + r.net_cost, 0);
+    const max = Math.max(...rows.map((r) => r.net_cost), 0) || 1;
+    const bars = el("div", "bars");
+    rows.forEach((r) => {
+      const row = el("div", "brow");
+      row.append(el("div", "name", r.group_key));
+      row.lastChild.title = r.group_key;
+      const track = el("div", "track");
+      const bar = el("div", "bar");
+      bar.style.width = `${Math.max(0, (r.net_cost / max) * 100)}%`;
+      track.append(bar);
+      row.append(track);
+      const pct = total > 0 ? ` ${((r.net_cost / total) * 100).toFixed(0)}%` : "";
+      const val = el("div", "val", money2(r.net_cost, cur));
+      val.append(el("span", "pct", pct));
+      row.append(val);
+      attachTip(row, money2(r.net_cost, cur), `${r.group_key}: gross ${money2(r.gross_cost, cur)}, credits ${money2(r.credits, cur)}`);
+      bars.append(row);
+    });
+    box.append(bars);
+  });
+  box.append(dataTable(
+    [spend.group_by, "Currency", "Gross", "Credits", "Net"],
+    spend.rows.map((r) => [r.group_key, r.currency, nf.format(r.gross_cost), nf.format(r.credits), nf.format(r.net_cost)]),
+  ));
+  const r = spend.time_range;
+  box.append(el("div", "hint", `${spend.data_source}; ${r.start} to ${r.end} (end exclusive)${spend.truncated ? "; more groups exist than shown" : ""}`));
+}
+
+function renderTrendChart(trend) {
+  const box = $("chart-trend");
+  box.replaceChildren();
+  if (!trend.rows.length) { box.append(el("div", "hint", "No change data for this window.")); return; }
+  const legend = el("div", "legend");
+  const up = el("span"); const upKey = el("i"); upKey.style.background = "var(--up)";
+  up.append(upKey, "▲ Cost increased");
+  const dn = el("span"); const dnKey = el("i"); dnKey.style.background = "var(--down)";
+  dn.append(dnKey, "▼ Cost decreased");
+  legend.append(up, dn);
+  box.append(legend);
+  const multi = groupByCurrency(trend.rows);
+  multi.forEach((rows, cur) => {
+    if (multi.size > 1) box.append(el("div", "cur-title", cur));
+    const max = Math.max(...rows.map((r) => Math.abs(r.change)), 0) || 1;
+    const bars = el("div", "bars");
+    rows.forEach((r) => {
+      const row = el("div", "brow");
+      const arrow = r.change > 0 ? "▲ " : r.change < 0 ? "▼ " : "";
+      row.append(el("div", "name", `${arrow}${r.group_key}`));
+      row.lastChild.title = r.group_key;
+      const track = el("div", "track div");
+      const bar = el("div", r.change > 0 ? "bar up" : "bar down");
+      bar.style.width = `${(Math.abs(r.change) / max) * 50}%`;
+      track.append(bar);
+      row.append(track);
+      const pct = r.change_pct == null ? " new" : ` ${signed(r.change_pct)}%`;
+      const val = el("div", "val", `${signed(r.change)} ${cur}`);
+      val.append(el("span", "pct", pct));
+      row.append(val);
+      attachTip(row, `${signed(r.change)} ${cur}${pct}`,
+        `${r.group_key}: ${money2(r.current_cost, cur)} now vs ${money2(r.previous_cost, cur)} before`);
+      bars.append(row);
+    });
+    box.append(bars);
+  });
+  box.append(dataTable(
+    [trend.group_by, "Currency", "Current", "Previous", "Change", "Change %"],
+    trend.rows.map((r) => [r.group_key, r.currency, nf.format(r.current_cost), nf.format(r.previous_cost),
+      signed(r.change), r.change_pct == null ? "new" : `${signed(r.change_pct)}%`]),
+  ));
+  const c = trend.current_range, p = trend.previous_range;
+  box.append(el("div", "hint", `${trend.data_source}; current ${c.start} to ${c.end}, previous ${p.start} to ${p.end} (end exclusive)`));
+}
+
+function failureText(status, data) {
+  return data && data.ok === false && data.message ? data.message : describeError(status, data);
+}
+
+async function loadOverview() {
+  const body = $("ov-body"), msg = $("ov-msg");
+  body.classList.add("loading");
+  msg.textContent = "Loading...";
+  const [spendRes, trendRes] = await Promise.all([
+    getJson("/api/dashboard/spend", { period: $("f-period").value, group_by: $("f-group").value, n: 10 }),
+    getJson("/api/dashboard/trend", { window: $("f-window").value, group_by: $("f-group").value }),
+  ]);
+  body.classList.remove("loading");
+  const spendOk = spendRes.status === 200 && spendRes.data.ok;
+  const trendOk = trendRes.status === 200 && trendRes.data.ok;
+  if (!spendOk && !trendOk) {
+    $("kpis").replaceChildren(); $("chart-spend").replaceChildren(); $("chart-trend").replaceChildren();
+    msg.textContent = failureText(spendRes.status, spendRes.data);
+    if (spendRes.status === 409) msg.textContent += " Open the Connection tab.";
+    return;
+  }
+  loaded.overview = true;
+  if (spendOk) { renderKpis(spendRes.data, trendOk ? trendRes.data : null); renderSpendChart(spendRes.data); }
+  else { $("kpis").replaceChildren(); $("chart-spend").replaceChildren(el("div", "hint", failureText(spendRes.status, spendRes.data))); }
+  if (trendOk) renderTrendChart(trendRes.data);
+  else { $("chart-trend").replaceChildren(el("div", "hint", failureText(trendRes.status, trendRes.data))); }
+  msg.textContent = "";
+}
+
+["f-period", "f-group", "f-window"].forEach((id) => $(id).addEventListener("change", loadOverview));
+$("ov-refresh").addEventListener("click", loadOverview);
+
+/* ---------- resources ---------- */
+async function loadResources() {
+  const msg = $("res-msg"), box = $("res-table");
+  box.classList.add("loading"); msg.textContent = "Loading...";
+  const params = { asset_type: $("res-type").value };
+  const k = $("res-label-key").value.trim(), v = $("res-label-value").value.trim();
+  if (k) params.label_key = k;
+  if (v) params.label_value = v;
+  const { status, data } = await getJson("/api/dashboard/resources", params);
+  box.classList.remove("loading");
+  box.replaceChildren();
+  $("res-count").textContent = "";
+  if (status !== 200 || !data.ok) { msg.textContent = failureText(status, data); return; }
+  $("res-count").textContent = `${data.resources.length}${data.truncated ? "+" : ""}`;
+  if (!data.resources.length) { msg.textContent = "No resources of this type were found."; return; }
+  const t = el("table", "data-table");
+  const head = el("tr");
+  ["Name", "Location", "State", "Labels"].forEach((h) => head.append(el("th", null, h)));
+  t.append(head);
+  data.resources.forEach((r) => {
+    const tr = el("tr");
+    tr.append(el("td", null, r.display_name || r.name.split("/").pop()));
+    tr.append(el("td", null, r.location));
+    tr.append(el("td", null, r.state));
+    tr.append(el("td", null, Object.entries(r.labels || {}).map(([a, b]) => `${a}=${b}`).join(", ")));
+    t.append(tr);
+  });
+  box.append(t);
+  msg.textContent = `${data.data_source}${data.truncated ? "; more results exist than shown" : ""}`;
+}
+
+$("res-load").addEventListener("click", loadResources);
+$("res-type").addEventListener("change", loadResources);
+
+/* ---------- inventory (all resources) ---------- */
+let inventory = null;
+const shortType = (t) => t.replace(".googleapis.com/", " / ");
+
+function renderInventoryTypes(inv) {
+  const box = $("inv-types");
+  box.replaceChildren();
+  if (!inv.by_type.length) return;
+  const shown = inv.by_type.slice(0, 12);
+  const max = Math.max(...shown.map((t) => t.count), 1);
+  const bars = el("div", "bars");
+  shown.forEach((t) => {
+    const row = el("div", "brow");
+    row.append(el("div", "name", shortType(t.asset_type)));
+    row.lastChild.title = t.asset_type;
+    const track = el("div", "track");
+    const bar = el("div", "bar");
+    bar.style.width = `${(t.count / max) * 100}%`;
+    track.append(bar);
+    row.append(track, el("div", "val", String(t.count)));
+    attachTip(row, String(t.count), t.asset_type);
+    row.addEventListener("click", () => { $("inv-filter").value = t.asset_type; renderInventoryTable(); });
+    bars.append(row);
+  });
+  box.append(bars);
+  box.append(dataTable(["Asset type", "Count"], inv.by_type.map((t) => [t.asset_type, String(t.count)])));
+}
+
+function renderInventoryTable() {
+  const box = $("inv-table");
+  box.replaceChildren();
+  if (!inventory) return;
+  const q = $("inv-filter").value.trim().toLowerCase();
+  const labelText = (r) => Object.entries(r.labels || {}).map(([a, b]) => `${a}=${b}`).join(", ");
+  const rows = inventory.resources.filter((r) =>
+    !q || [r.display_name, r.name, r.asset_type, r.location, labelText(r)].some((v) => (v || "").toLowerCase().includes(q)));
+  const LIMIT = 200;
+  const t = el("table", "data-table");
+  const head = el("tr");
+  ["Name", "Type", "Location", "State", "Labels"].forEach((h) => head.append(el("th", null, h)));
+  t.append(head);
+  rows.slice(0, LIMIT).forEach((r) => {
+    const tr = el("tr");
+    tr.append(el("td", null, r.display_name || r.name.split("/").pop()));
+    tr.append(el("td", null, shortType(r.asset_type)));
+    tr.append(el("td", null, r.location));
+    tr.append(el("td", null, r.state));
+    tr.append(el("td", null, labelText(r)));
+    t.append(tr);
+  });
+  box.append(t);
+  if (rows.length > LIMIT) box.append(el("div", "hint", `Showing the first ${LIMIT} of ${rows.length} matches; narrow the filter.`));
+  if (!rows.length) box.append(el("div", "hint", "No resources match the filter."));
+}
+
+async function loadInventory() {
+  const msg = $("inv-msg"), body = $("inv-table");
+  body.classList.add("loading"); msg.textContent = "Loading...";
+  const { status, data } = await getJson("/api/dashboard/inventory", {});
+  body.classList.remove("loading");
+  if (status !== 200 || !data.ok) {
+    inventory = null;
+    $("inv-count").textContent = ""; $("inv-types").replaceChildren(); body.replaceChildren();
+    msg.textContent = failureText(status, data);
+    return;
+  }
+  inventory = data;
+  $("inv-count").textContent = `${data.total}${data.truncated ? "+" : ""}`;
+  msg.textContent = `${data.data_source}${data.truncated ? "; more resources exist than shown, counts cover only the first " + data.total : ""}`;
+  renderInventoryTypes(data);
+  renderInventoryTable();
+}
+
+$("inv-load").addEventListener("click", loadInventory);
+$("inv-filter").addEventListener("input", renderInventoryTable);
+
+/* ---------- metrics ---------- */
+function fmtBytes(v) {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+  let i = 0, n = v;
+  while (Math.abs(n) >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return `${i === 0 ? n.toFixed(0) : n.toFixed(2)} ${units[i]}`;
+}
+const fmtMetric = (v, unit) => (unit === "bytes" ? fmtBytes(v) : `${(v * 100).toFixed(1)}%`);
+
+function renderMetrics(data) {
+  const box = $("m-body");
+  box.replaceChildren();
+  if (!data.resources.length) {
+    box.append(el("div", "hint", "Cloud Monitoring returned no data for this metric. The project may have no such resources, or they have not reported yet."));
+    return;
+  }
+  const isBytes = data.unit === "bytes";
+  const top = Math.max(...data.resources.map((r) => (isBytes ? r.average : Math.min(r.peak, 1))), isBytes ? 1 : 0.01);
+  const bars = el("div", "bars");
+  data.resources.forEach((r) => {
+    const row = el("div", "brow wide");
+    row.append(el("div", "name", r.name));
+    row.lastChild.title = r.name;
+    const track = el("div", "track");
+    const bar = el("div", "bar");
+    bar.style.width = `${Math.min(100, (Math.max(r.average, 0) / top) * 100)}%`;
+    track.append(bar);
+    row.append(track);
+    const val = el("div", "val", fmtMetric(r.average, data.unit));
+    val.append(el("span", "pct", ` peak ${fmtMetric(r.peak, data.unit)}`));
+    row.append(val);
+    const labels = Object.entries(r.labels).map(([k, v]) => `${k}=${v}`).join(", ");
+    attachTip(row, `${fmtMetric(r.average, data.unit)} average, ${fmtMetric(r.peak, data.unit)} peak`,
+      `${r.name} (${r.days_with_data} days with data) ${labels}`);
+    bars.append(row);
+  });
+  box.append(bars);
+  box.append(dataTable(
+    ["Resource", "Average", "Peak", "Days with data"],
+    data.resources.map((r) => [r.name, fmtMetric(r.average, data.unit), fmtMetric(r.peak, data.unit), String(r.days_with_data)]),
+  ));
+  const tr = data.time_range;
+  $("m-msg").textContent = `${data.description}: ${data.data_source}; ${tr.start} to ${tr.end} (end exclusive)${data.truncated ? "; more resources exist than shown" : ""}`;
+}
+
+async function loadMetrics() {
+  const msg = $("m-msg"), body = $("m-body");
+  body.classList.add("loading"); msg.textContent = "Loading...";
+  const { status, data } = await getJson("/api/dashboard/metrics", { metric: $("m-metric").value, days: $("m-days").value });
+  body.classList.remove("loading");
+  if (status !== 200 || !data.ok) { body.replaceChildren(); msg.textContent = failureText(status, data); return; }
+  msg.textContent = "";
+  renderMetrics(data);
+}
+
+$("m-load").addEventListener("click", loadMetrics);
+$("m-metric").addEventListener("change", loadMetrics);
+$("m-days").addEventListener("change", loadMetrics);
+
+/* ---------- start ---------- */
+document.addEventListener("scroll", hideTip, true);
+showTab(document.body.dataset.start);
