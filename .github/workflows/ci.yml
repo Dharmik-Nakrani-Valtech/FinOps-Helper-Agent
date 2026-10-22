@@ -50,7 +50,7 @@ jobs:
         run: terraform fmt -check -recursive terraform
       - name: terraform validate
         run: |
-          for dir in terraform/modules/customer_onboarding terraform/modules/platform terraform/modules/billing_export terraform/envs/poc terraform/envs/single_project; do
+          for dir in terraform/modules/customer_onboarding terraform/modules/platform terraform/modules/billing_export terraform/envs/poc terraform/envs/single_project terraform/envs/test_resources; do
             echo "== $dir"
             terraform -chdir="$dir" init -backend=false -input=false
             terraform -chdir="$dir" validate

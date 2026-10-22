@@ -125,6 +125,9 @@ cd web
 ```
 Needs `gcloud auth application-default login` as a user who may impersonate the read-only service account (tokenCreator), and Gemini access for chat. There is no demo mode: connect a real project on the Connection tab. Checks: `.venv\Scripts\ruff check .`, `ruff format --check .`, `mypy`, `pytest`.
 
+### 4.7 Create sample resources to see live data
+A new project has little to show. `terraform/envs/test_resources` creates a few small labelled resources (VM, unattached disk and IP, bucket, Cloud Run, BigQuery dataset) with its own state, and removes them again with `terraform destroy`. It costs a little, and the Metrics tab only shows them from the next UTC day. See its README for the commands and timings.
+
 ## 5. Update to a new version
 Pull the new code and re-run the same deploy command from 3.2. It builds a new image tag and stage 2 rolls Cloud Run to it; stage 1 changes nothing. No billing data or Terraform-managed resource is lost.
 
