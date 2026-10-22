@@ -7,10 +7,9 @@ from django.test import Client
 from google.api_core.exceptions import Forbidden, NotFound
 from google.auth.exceptions import RefreshError
 
-from fakes import FakeAssetClient, FakeBigQueryClient, FakeMonitoringClient, FakeRecommenderClient
+from fakes import installed_fakes
 from finops_agent import onboarding
 from finops_agent.config import make_settings
-from finops_agent.tools import _api, _runner
 
 ONBOARD = {
     "project_id": "demo-sandbox-0001",
@@ -28,14 +27,8 @@ def _clear_cache():
 @pytest.fixture(autouse=True)
 def _fake_gcp():
     """Synthetic Google clients injected at the client seam; nothing in the product knows about them."""
-    _runner.set_client(FakeBigQueryClient())
-    _api.set_client("recommender", FakeRecommenderClient())
-    _api.set_client("asset", FakeAssetClient())
-    _api.set_client("monitoring", FakeMonitoringClient())
-    yield
-    _runner.set_client(None)
-    for kind in ("recommender", "asset", "monitoring"):
-        _api.set_client(kind, None)
+    with installed_fakes():
+        yield
 
 
 @pytest.fixture
@@ -83,8 +76,15 @@ def test_chat_returns_answer_and_sources(connected):
     with patch.object(views.agent_client, "ask", return_value=out) as ask:
         r = post(connected, "/api/chat", {"message": "Top 5 cost drivers last month?"})
     assert r.status_code == 200
-    assert r.json() == {"ok": True, "answer": "Compute is top.", "sources": out.sources}
+    assert r.json() == {"ok": True, "answer": "Compute is top.", "sources": out.sources, "agent": None}
     assert ask.call_args.args[3] == "Top 5 cost drivers last month?"
+
+
+def test_chat_reports_which_specialist_answered(connected):
+    out = agent_client.Answer(text="Idle disk found.", agent="optimization_advisor")
+    with patch.object(views.agent_client, "ask", return_value=out):
+        body = post(connected, "/api/chat", {"message": "idle disks?"}).json()
+    assert body["agent"] == "optimization_advisor"
 
 
 def test_chat_input_limits(client):

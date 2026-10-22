@@ -140,6 +140,8 @@ function renderSources(container, sources) {
   container.append(det);
 }
 
+const AGENT_LABELS = { cost_analyst: "cost analyst", resource_analyst: "resource analyst", optimization_advisor: "optimization advisor" };
+
 let busy = false;
 async function ask(message) {
   if (busy || !message.trim()) return;
@@ -153,6 +155,10 @@ async function ask(message) {
     const bot = addMessage("bot");
     renderMarkdown(bot, data.answer || "");
     renderSources(bot, data.sources);
+    if (data.agent) {
+      const who = el("div", "hint", `Answered by the ${AGENT_LABELS[data.agent] || data.agent}`);
+      bot.append(who);
+    }
     if (!data.sources || !data.sources.length) {
       const note = document.createElement("div");
       note.className = "hint";

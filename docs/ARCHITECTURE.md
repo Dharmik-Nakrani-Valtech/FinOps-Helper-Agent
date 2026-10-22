@@ -3,21 +3,22 @@
 ```
 Browser -> Django (login, CSRF, rate limits)
              |-- /api/dashboard/*, /api/recommendations  -> tools called directly (no LLM)
-             '-- /api/chat -> ADK agent (Gemini) -- same tools, no SQL authoring
+             '-- /api/chat -> coordinator agent (Gemini, no data tools) --transfer_to_agent-->
                                          |
-   +-------------+-------------+-------------+
-   v             v             v             v
- billing       recommender   asset tools   metrics tool
- (BigQuery)    (Recommender  find_resources get_resource_metrics
- fixed SQL,    API; savings  get_inventory  (Cloud Monitoring,
- byte cap      from API      (Cloud Asset)  daily aligned)
-               only)
+        +----------------------+------------------------+
+        v                      v                        v
+  cost_analyst           resource_analyst        optimization_advisor
+  get_cost_summary       get_inventory           list_idle_resources
+  get_top_cost_drivers   find_resources          list_recommendations
+  get_cost_trend         get_resource_metrics    (Recommender API; savings
+  (BigQuery, fixed SQL,  (Cloud Asset, Cloud      from the API only)
+   byte cap)              Monitoring)
    \______________ impersonated, read-only credentials ______________/
                                          |
       platform SA --(tokenCreator)--> customer read-only SA (per customer, Terraform)
 ```
 
-The dashboard tabs (Overview, Recommendations, Resources, Metrics) and the chat share the same tools; only the chat uses a model. There is no demo or fake mode.
+The dashboard tabs (Overview, Recommendations, Resources, Metrics) call the same tools directly with no model. Only the chat uses a model: the coordinator routes each question to one specialist, which calls its own tools and answers with a Source line. A specialist can hand a part of a question it does not own to another specialist. Hand-off (ADK `sub_agents`) is used, not agents-as-tools, because tool results from inside a specialist then reach the web layer and become the answer's `sources`. The web layer also returns `agent`, the specialist that answered, and the chat shows it. There is no demo or fake mode.
 
 ## Key decisions
 - **No keys anywhere.** The platform SA impersonates a per-customer read-only SA (`google.auth.impersonated_credentials`, explicit scopes, 900s token). GitHub reaches Artifact Registry through Workload Identity Federation restricted to one repo and one ref.

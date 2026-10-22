@@ -11,7 +11,7 @@ from google.adk.runners import Runner
 from google.adk.sessions import BaseSessionService, InMemorySessionService
 from google.genai import types
 
-from finops_agent.agent import root_agent
+from finops_agent.agent import SPECIALISTS, root_agent
 from finops_agent.config import Settings, use_settings
 
 APP_NAME = "finops_helper"
@@ -48,6 +48,7 @@ _runner = Runner(agent=root_agent, app_name=APP_NAME, session_service=_session_s
 class Answer:
     text: str
     sources: list[dict[str, Any]] = field(default_factory=list)
+    agent: str | None = None  # specialist that wrote the answer; None when the coordinator answered
 
 
 def _source_from_response(response: dict[str, Any]) -> dict[str, Any] | None:
@@ -66,6 +67,7 @@ async def _ask(settings: Settings, user_id: str, session_id: str, message: str) 
     content = types.Content(role="user", parts=[types.Part(text=message)])
     text_parts: list[str] = []
     sources: list[dict[str, Any]] = []
+    answered_by: str | None = None
     with use_settings(settings):
         async for event in _runner.run_async(user_id=user_id, session_id=session_id, new_message=content):
             if not event.content or not event.content.parts:
@@ -77,7 +79,8 @@ async def _ask(settings: Settings, user_id: str, session_id: str, message: str) 
                         sources.append(src)
                 if event.is_final_response() and part.text:
                     text_parts.append(part.text)
-    return Answer(text="".join(text_parts) or "No answer was produced.", sources=sources)
+                    answered_by = event.author if event.author in SPECIALISTS else answered_by
+    return Answer(text="".join(text_parts) or "No answer was produced.", sources=sources, agent=answered_by)
 
 
 def ask(settings: Settings, user_id: str, session_id: str, message: str) -> Answer:

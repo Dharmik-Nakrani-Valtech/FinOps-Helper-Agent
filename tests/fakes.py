@@ -5,6 +5,8 @@ Test-only: the product never ships or selects these. Inject them with the set_cl
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 _REC_JSON = {
@@ -130,3 +132,20 @@ class FakeMonitoringClient:
                 )
             )
         return out
+
+
+@contextmanager
+def installed_fakes() -> Iterator[None]:
+    """Inject every fake Google client for the duration of the block, then reset."""
+    from finops_agent.tools import _api, _runner
+
+    _runner.set_client(FakeBigQueryClient())
+    _api.set_client("recommender", FakeRecommenderClient())
+    _api.set_client("asset", FakeAssetClient())
+    _api.set_client("monitoring", FakeMonitoringClient())
+    try:
+        yield
+    finally:
+        _runner.set_client(None)
+        for kind in ("recommender", "asset", "monitoring"):
+            _api.set_client(kind, None)

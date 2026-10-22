@@ -1,6 +1,6 @@
 # FinOps Helper (PoC)
 
-A FinOps dashboard and AI chat for GCP: cost (BigQuery Billing Export), a full resource inventory (Cloud Asset Inventory), resource metrics (Cloud Monitoring) and recommendations (Recommender API). Read-only, impersonation-based, fixed parameterized SQL (the LLM never writes SQL). Every number comes from a real Google API; there is no demo or fake mode.
+A FinOps dashboard and AI chat for GCP: cost (BigQuery Billing Export), a full resource inventory (Cloud Asset Inventory), resource metrics (Cloud Monitoring) and recommendations (Recommender API). The chat is a small multi-agent team: a coordinator routes each question to a cost analyst, resource analyst or optimization advisor. Read-only, impersonation-based, fixed parameterized SQL (the LLM never writes SQL). Every number comes from a real Google API; there is no demo or fake mode.
 
 ## Local dev (Phase 2)
 

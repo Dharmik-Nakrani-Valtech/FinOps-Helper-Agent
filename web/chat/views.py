@@ -96,7 +96,7 @@ class ChatView(APIView):
             answer = agent_client.ask(settings, str(request.user.pk), session_id, ser.validated_data["message"])
         except Exception:
             return Response({"ok": False, "message": "The agent failed to answer. Try again."}, status=502)
-        return Response({"ok": True, "answer": answer.text, "sources": answer.sources})
+        return Response({"ok": True, "answer": answer.text, "sources": answer.sources, "agent": answer.agent})
 
 
 class RecommendationsView(APIView):

@@ -1,25 +1,55 @@
 from google.adk.agents import Agent
+from google.adk.models import BaseLlm
 
 from .config import model_name
-from .prompts import INSTRUCTION
+from .prompts import (
+    COORDINATOR_INSTRUCTION,
+    COST_INSTRUCTION,
+    OPTIMIZATION_INSTRUCTION,
+    RESOURCE_INSTRUCTION,
+)
 from .tools.assets import find_resources, get_inventory
 from .tools.billing import get_cost_summary, get_cost_trend, get_top_cost_drivers
 from .tools.metrics import get_resource_metrics
 from .tools.recommender import list_idle_resources, list_recommendations
 
-root_agent = Agent(
-    name="finops_helper",
-    model=model_name(),
-    description="Answers GCP cost questions from billing export, Recommender, Asset Inventory and Monitoring data.",
-    instruction=INSTRUCTION,
-    tools=[
-        get_cost_summary,
-        get_top_cost_drivers,
-        get_cost_trend,
-        list_recommendations,
-        list_idle_resources,
-        find_resources,
-        get_inventory,
-        get_resource_metrics,
-    ],
-)
+ROOT_NAME = "finops_helper"
+SPECIALISTS = ("cost_analyst", "resource_analyst", "optimization_advisor")
+
+
+def build_root_agent(model: str | BaseLlm) -> Agent:
+    """Coordinator that hands each question to one specialist. `model` is injectable so tests use a scripted LLM."""
+    cost = Agent(
+        name="cost_analyst",
+        model=model,
+        description="Spend, cost drivers, billing and credits, and cost trends (week or month over week or month), "
+        "from the BigQuery billing export.",
+        instruction=COST_INSTRUCTION,
+        tools=[get_cost_summary, get_top_cost_drivers, get_cost_trend],
+    )
+    resources = Agent(
+        name="resource_analyst",
+        model=model,
+        description="What resources exist in the project (inventory, counts per type, labels, locations) and their "
+        "utilization metrics (VM and Cloud SQL CPU, bucket size).",
+        instruction=RESOURCE_INSTRUCTION,
+        tools=[get_inventory, find_resources, get_resource_metrics],
+    )
+    advisor = Agent(
+        name="optimization_advisor",
+        model=model,
+        description="Savings opportunities: idle VMs, disks and IPs, rightsizing and other recommendations, with the "
+        "Recommender API's own savings estimates.",
+        instruction=OPTIMIZATION_INSTRUCTION,
+        tools=[list_idle_resources, list_recommendations],
+    )
+    return Agent(
+        name=ROOT_NAME,
+        model=model,
+        description="Coordinator of a GCP FinOps team: routes cost, resource, metric and savings questions.",
+        instruction=COORDINATOR_INSTRUCTION,
+        sub_agents=[cost, resources, advisor],
+    )
+
+
+root_agent = build_root_agent(model_name())
