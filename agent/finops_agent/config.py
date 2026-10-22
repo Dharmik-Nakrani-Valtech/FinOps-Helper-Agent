@@ -25,7 +25,6 @@ class Settings:
     customer_sa_email: str
     billing_table: str
     max_bytes_billed: int
-    model: str
     recommender_locations: tuple[str, ...]
     partition_mode: str  # "ingestion" (_PARTITIONTIME) or "usage_start_time" (field-partitioned export)
 
@@ -69,7 +68,6 @@ def make_settings(
         customer_sa_email=sa_email,
         billing_table=billing_table,
         max_bytes_billed=int(os.environ.get("FINOPS_MAX_BYTES_BILLED", DEFAULT_MAX_BYTES_BILLED)),
-        model=model_name(),
         recommender_locations=locations,
         partition_mode=partition_mode,
     )

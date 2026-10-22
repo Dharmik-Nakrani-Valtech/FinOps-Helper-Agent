@@ -22,7 +22,6 @@ main { max-width: 72rem; margin: 1rem auto; padding: 0 1rem; display: grid; gap:
 .card h2 { font-size: .95rem; margin: 0 0 .6rem; display: flex; align-items: center; gap: .5rem; }
 .badge { font-size: .72rem; padding: .1rem .5rem; border-radius: 999px; background: var(--line); color: var(--muted); }
 .badge.ok { background: var(--ok-bg); color: var(--ok); }
-.banner { background: var(--warn-bg); color: var(--warn); border-radius: .5rem; padding: .5rem .8rem; font-size: .85rem; }
 .grid3 { display: grid; gap: .6rem; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); }
 label { display: block; font-size: .78rem; color: var(--muted); margin-bottom: .15rem; }
 input[type=text], input[type=password], input:not([type]) { width: 100%; padding: .5rem .6rem; border: 1px solid var(--line); border-radius: .4rem; background: var(--bg); color: var(--ink); font: inherit; }

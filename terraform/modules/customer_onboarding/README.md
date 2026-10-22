@@ -12,7 +12,6 @@ Creates a **read-only** service account in a customer project, lets the FinOps H
 | Customer project | `roles/recommender.computeViewer` (configurable) | Idle VM/disk/IP, rightsizing (VERIFY) |
 | Customer project | `roles/monitoring.viewer` | Metrics context |
 | Customer project | `roles/serviceusage.serviceUsageConsumer` (toggle) | Quota project for impersonated calls |
-| Org/folders (off by default) | cloudasset/recommender/monitoring viewers | Multi-project coverage |
 | Read-only SA | `roles/iam.serviceAccountTokenCreator` -> platform SA | Impersonation |
 
 ## Usage
@@ -36,11 +35,9 @@ module "customer_onboarding" {
 6. [ ] `terraform init && terraform plan` and review the IAM bindings with the customer's security owner.
 7. [ ] `terraform apply`; send the `readonly_sa_email` output to the operator.
 8. [ ] Operator runs `POST /api/onboard` (impersonation + dry-run query connectivity check).
-9. [ ] Optional: org/folder bindings (`enable_org_bindings = true`) need org-level IAM rights and explicit customer approval.
-10. [ ] Offboarding: `terraform destroy` removes the SA and all bindings.
+9. [ ] Offboarding: `terraform destroy` removes the SA and all bindings.
 
 ## Notes
 
 - No service account keys are created, ever.
 - If the export dataset is in a different project, the applier needs dataset IAM rights there.
-- Org/folder bindings are additive and default off.

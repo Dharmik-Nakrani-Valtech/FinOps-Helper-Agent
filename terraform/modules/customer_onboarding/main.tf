@@ -21,20 +21,7 @@ locals {
     tolist(var.recommender_roles),
   ))
 
-  # Roles for optional org/folder scope. jobUser/serviceUsageConsumer stay project-scoped.
-  hierarchy_roles = toset(concat(
-    ["roles/cloudasset.viewer", "roles/monitoring.viewer"],
-    tolist(var.recommender_roles),
-  ))
-
   sa_member = "serviceAccount:${google_service_account.readonly.email}"
-
-  org_bindings = var.enable_org_bindings && var.organization_id != null ? local.hierarchy_roles : toset([])
-
-  folder_bindings = var.enable_org_bindings ? {
-    for pair in setproduct(var.folder_ids, local.hierarchy_roles) :
-    "${pair[0]}/${pair[1]}" => { folder = pair[0], role = pair[1] }
-  } : {}
 }
 
 resource "google_project_service" "required" {
@@ -77,20 +64,4 @@ resource "google_bigquery_dataset_iam_member" "billing_export_viewer" {
   member     = local.sa_member
 
   depends_on = [google_project_service.required]
-}
-
-resource "google_organization_iam_member" "readonly" {
-  for_each = local.org_bindings
-
-  org_id = var.organization_id
-  role   = each.value
-  member = local.sa_member
-}
-
-resource "google_folder_iam_member" "readonly" {
-  for_each = local.folder_bindings
-
-  folder = "folders/${each.value.folder}"
-  role   = each.value.role
-  member = local.sa_member
 }

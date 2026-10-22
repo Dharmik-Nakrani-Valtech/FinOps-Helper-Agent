@@ -53,11 +53,11 @@ Open http://127.0.0.1:8000, sign in, open the **Connection** tab and connect a p
 - Deploy: `terraform/modules/platform` (Cloud Run, Artifact Registry, platform SA); image push is automated in Phase 5.
 
 ## Set up in your own cloud
-One script deploys everything into a single GCP project: `scripts/deploy.ps1` (dry run with `-PlanOnly`). Deploy, run, update and remove it with `docs/DEPLOY_AND_RUN.md`, then check it with `docs/VERIFY_IN_CLOUD.md`.
+One script deploys everything into a single GCP project: `scripts/deploy.ps1` (dry run with `-PlanOnly`). Deploy, run, update and remove it with `docs/DEPLOY_AND_RUN.md`.
 
 ## CI/CD
 - `ci.yml` (PRs and main): ruff, mypy, pytest, `terraform fmt/validate`, tflint, Docker build (no push), gitleaks over full history.
-- `publish-image.yml` (main): pushes to Artifact Registry via Workload Identity Federation (repo variables `WIF_PROVIDER`, `WIF_SERVICE_ACCOUNT`, `AR_REPOSITORY`; no keys or secrets). Pull requests can never push. All actions are pinned to commit SHAs. See `docs/RUNBOOK.md`.
+- `publish-image.yml` (main): pushes to Artifact Registry via Workload Identity Federation (repo variables `WIF_PROVIDER`, `WIF_SERVICE_ACCOUNT`, `AR_REPOSITORY`; no keys or secrets). Pull requests can never push. All actions are pinned to commit SHAs. Enable it with the platform module variables `enable_github_wif` and `github_repository`.
 
 ## Demo script (sandbox project)
 1. Follow `terraform/modules/customer_onboarding/README.md`: enable billing export to a sandbox dataset, apply the module, note the read-only SA email.

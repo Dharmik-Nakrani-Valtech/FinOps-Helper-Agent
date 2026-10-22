@@ -1,6 +1,6 @@
 # Deploy and run FinOps Helper
 
-How to deploy the whole system into one GCP project, run it day to day, update it and remove it. After deploying, check it with `docs/VERIFY_IN_CLOUD.md`.
+How to deploy the whole system into one GCP project, run it day to day, update it and remove it. After deploying, check each tab with the table in 4.3 and the troubleshooting table in section 10.
 
 Placeholders are in `<...>`. Never put real project IDs or secrets in the repo, and never create service account key files.
 

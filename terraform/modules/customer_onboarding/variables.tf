@@ -72,31 +72,3 @@ variable "recommender_roles" {
     error_message = "Only roles/recommender.*Viewer roles are allowed (read-only)."
   }
 }
-
-variable "enable_org_bindings" {
-  description = "Also bind read-only roles at organization/folder level (default off). Requires organization_id and/or folder_ids."
-  type        = bool
-  default     = false
-}
-
-variable "organization_id" {
-  description = "Numeric organization ID for org-level bindings. Used only when enable_org_bindings = true."
-  type        = string
-  default     = null
-
-  validation {
-    condition     = var.organization_id == null || can(regex("^[0-9]+$", var.organization_id))
-    error_message = "organization_id must be numeric."
-  }
-}
-
-variable "folder_ids" {
-  description = "Numeric folder IDs for folder-level bindings. Used only when enable_org_bindings = true."
-  type        = set(string)
-  default     = []
-
-  validation {
-    condition     = alltrue([for f in var.folder_ids : can(regex("^[0-9]+$", f))])
-    error_message = "folder_ids must be numeric."
-  }
-}
