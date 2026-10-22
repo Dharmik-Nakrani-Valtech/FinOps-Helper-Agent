@@ -4,7 +4,7 @@ import pytest
 from chat import agent_client, views
 from django.core.cache import cache
 from django.test import Client
-from google.api_core.exceptions import Forbidden
+from google.api_core.exceptions import Forbidden, NotFound
 from google.auth.exceptions import RefreshError
 
 from fakes import FakeAssetClient, FakeBigQueryClient, FakeMonitoringClient, FakeRecommenderClient
@@ -167,6 +167,34 @@ def test_connectivity_reports_dry_run_failure():
     ):
         out = onboarding.check_connectivity(s)
     assert out["ok"] is False and out["step"] == "dry_run_query"
+
+
+def _dry_run_failure(exc):
+    bq = MagicMock()
+    bq.query.side_effect = exc
+    with (
+        patch.object(onboarding, "get_impersonated_credentials"),
+        patch.object(onboarding, "get_client", return_value=bq),
+    ):
+        return onboarding.check_connectivity(_settings())
+
+
+def test_dry_run_not_found_says_so_and_includes_googles_reason():
+    out = _dry_run_failure(NotFound("Not found: Table p:d.t was not found in location EU" + chr(10) + "extra detail"))
+    assert out["ok"] is False and out["step"] == "dry_run_query"
+    assert "not found" in out["message"].lower() and "was not found in location EU" in out["message"]
+    assert "extra detail" not in out["message"]  # only the first line
+
+
+def test_dry_run_forbidden_names_the_roles_and_includes_googles_reason():
+    out = _dry_run_failure(Forbidden("Access Denied: Permission bigquery.tables.getData denied"))
+    assert "Access denied" in out["message"] and "bigquery.dataViewer" in out["message"]
+    assert "bigquery.tables.getData denied" in out["message"]
+
+
+def test_dry_run_reason_is_capped():
+    out = _dry_run_failure(NotFound("x" * 1000))
+    assert len(out["message"]) < 600
 
 
 def test_source_extraction():

@@ -1,0 +1,63 @@
+# Everything FinOps Helper needs in ONE GCP project: billing export dataset, the Cloud Run platform and the
+# read-only customer identity. The platform SA email is wired automatically, so there is nothing to predict or copy.
+# Use scripts/deploy.ps1 (it runs the two stages this config needs); see docs/DEPLOY_AND_RUN.md.
+terraform {
+  required_version = ">= 1.5.0"
+
+  required_providers {
+    google = {
+      source  = "hashicorp/google"
+      version = "~> 6.0"
+    }
+  }
+}
+
+provider "google" {
+  project = var.project_id
+  region  = var.region
+}
+
+locals {
+  # Create the export dataset here unless it already exists (same project or another one).
+  create_dataset = var.create_billing_dataset && var.billing_export_project_id == null
+  export_project = coalesce(var.billing_export_project_id, var.project_id)
+
+  # Same naming the standard export uses; only a hint, the table exists once the export has data.
+  expected_billing_table = var.billing_account_id == null ? null : join(".", [
+    local.export_project,
+    var.billing_export_dataset_id,
+    "gcp_billing_export_v1_${replace(var.billing_account_id, "-", "_")}",
+  ])
+}
+
+module "billing_export" {
+  count  = local.create_dataset ? 1 : 0
+  source = "../../modules/billing_export"
+
+  project_id         = var.project_id
+  dataset_id         = var.billing_export_dataset_id
+  location           = var.billing_export_location
+  billing_account_id = var.billing_account_id
+}
+
+module "platform" {
+  source = "../../modules/platform"
+
+  project_id                = var.project_id
+  region                    = var.region
+  invoker_members           = var.invoker_members
+  recommender_locations     = var.recommender_locations
+  image                     = var.platform_image
+  django_superuser_username = var.django_superuser_username
+}
+
+module "customer_onboarding" {
+  source = "../../modules/customer_onboarding"
+
+  project_id                = var.project_id
+  platform_sa_email         = module.platform.platform_sa_email
+  billing_export_project_id = var.billing_export_project_id
+  billing_export_dataset_id = var.billing_export_dataset_id
+
+  depends_on = [module.billing_export]
+}

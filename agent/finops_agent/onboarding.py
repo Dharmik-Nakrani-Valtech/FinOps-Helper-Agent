@@ -17,6 +17,12 @@ from .config import Settings
 from .tools._runner import get_client, render_sql
 
 
+def _reason(exc: Exception) -> str:
+    """First line of Google's own error text (it names the missing permission or table), capped for the UI."""
+    text = str(getattr(exc, "message", "") or exc).strip().splitlines()
+    return (text[0] if text else type(exc).__name__)[:300]
+
+
 def check_connectivity(settings: Settings) -> dict[str, Any]:
     """Returns {"ok": bool, "step": str, "message": str, ...}. Never raises; never returns secrets."""
     start = time.perf_counter()
@@ -58,14 +64,22 @@ def check_connectivity(settings: Settings) -> dict[str, Any]:
         )
         job = get_client(settings).query(sql, job_config=cfg)
         scanned = int(job.total_bytes_processed or 0)
-    except (Forbidden, NotFound):
+    except NotFound as exc:
         return done(
             False,
             "dry_run_query",
-            "Dry-run failed: table not found or access denied. Check the export table and dataset-level dataViewer.",
+            "Table or dataset not found. Check the table name exactly, and that the billing export has created the "
+            f"table yet (it can take hours after enabling). Google says: {_reason(exc)}",
+        )
+    except Forbidden as exc:
+        return done(
+            False,
+            "dry_run_query",
+            "Access denied. The read-only service account needs bigquery.dataViewer on the export dataset and "
+            f"bigquery.jobUser on the project. Google says: {_reason(exc)}",
         )
     except GoogleAPICallError as exc:
-        return done(False, "dry_run_query", f"Dry-run failed ({type(exc).__name__}).")
+        return done(False, "dry_run_query", f"Dry-run failed ({type(exc).__name__}). Google says: {_reason(exc)}")
     except Exception as exc:
         return done(False, "dry_run_query", f"Dry-run failed ({type(exc).__name__}).")
     return done(True, "dry_run_query", "Impersonation and dry-run query succeeded.", estimated_bytes_scanned=scanned)

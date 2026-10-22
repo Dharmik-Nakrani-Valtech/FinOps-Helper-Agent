@@ -3,6 +3,11 @@ output "platform_sa_email" {
   value       = google_service_account.platform.email
 }
 
+output "service_name" {
+  description = "Cloud Run service name (used in the proxy command)."
+  value       = google_cloud_run_v2_service.app.name
+}
+
 output "service_url" {
   description = "Cloud Run URL (still requires an authorized invoker)."
   value       = google_cloud_run_v2_service.app.uri
