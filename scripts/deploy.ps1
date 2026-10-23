@@ -26,6 +26,9 @@ param(
     [string]$BillingExportDataset = "billing_export",
     [string]$BillingExportLocation = "EU",
     [switch]$UseExistingBillingDataset,
+    [string]$BillingExportTable = "",
+    [string]$Model = "",
+    [string]$VertexLocation = "",
     [string]$RecommenderLocations = "",
     [string[]]$InvokerMember = @(),
     [string]$ImageTag = "",
@@ -120,6 +123,9 @@ $env:TF_VAR_recommender_locations = $RecommenderLocations
 $env:TF_VAR_invoker_members = (ConvertTo-Json -InputObject @($InvokerMember) -Compress)
 if ($BillingAccountId) { $env:TF_VAR_billing_account_id = $BillingAccountId }
 if ($UseExistingBillingDataset) { $env:TF_VAR_create_billing_dataset = "false" }
+if ($BillingExportTable) { $env:TF_VAR_billing_export_table = $BillingExportTable }
+if ($Model) { $env:TF_VAR_model = $Model }
+if ($VertexLocation) { $env:TF_VAR_vertex_ai_location = $VertexLocation }
 
 Write-Host "  Project: $ProjectId  Region: $Region  Terraform: $TfDir"
 Write-Step "Bootstrap APIs"

@@ -77,6 +77,20 @@ variable "csrf_trusted_origins" {
   default     = "http://localhost:8080,http://127.0.0.1:8080"
 }
 
+variable "default_connection" {
+  description = "Project the app is pre-connected to for every user (non-secret): project_id, sa_email and billing_table. Leave the defaults to require a manual Connect."
+  type = object({
+    project_id    = string
+    sa_email      = string
+    billing_table = string
+  })
+  default = {
+    project_id    = ""
+    sa_email      = ""
+    billing_table = ""
+  }
+}
+
 variable "recommender_locations" {
   description = "Comma-separated zones/regions to query for recommendations (FINOPS_RECOMMENDER_LOCATIONS)."
   type        = string
@@ -92,6 +106,12 @@ variable "django_superuser_username" {
     condition     = can(regex("^[A-Za-z0-9_.-]{3,30}$", var.django_superuser_username))
     error_message = "django_superuser_username must be 3-30 chars: letters, digits, _ . -"
   }
+}
+
+variable "model" {
+  description = "Gemini model ID for the chat agent (FINOPS_MODEL). Empty keeps the app default. Use scripts/check_model.ps1 to find one your project can call."
+  type        = string
+  default     = ""
 }
 
 variable "vertex_ai_location" {

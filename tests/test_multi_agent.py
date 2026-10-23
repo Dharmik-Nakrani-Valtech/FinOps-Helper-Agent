@@ -113,7 +113,7 @@ def test_only_the_owning_specialist_sees_its_tools(monkeypatch):
 
 
 def test_team_structure_covers_every_tool_exactly_once():
-    root = build_root_agent("gemini-2.5-flash")
+    root = build_root_agent("gemini-3.5-flash")
     assert root.name == ROOT_NAME and root.tools == []
     assert tuple(a.name for a in root.sub_agents) == SPECIALISTS
     names = [t.__name__ if callable(t) else t.name for a in root.sub_agents for t in a.tools]

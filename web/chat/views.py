@@ -1,15 +1,18 @@
+import logging
+import os
 import uuid
 from typing import Any
 
 from django.contrib.auth.decorators import login_required
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
+from google.genai.errors import ClientError
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
-from finops_agent.config import Settings, make_settings, use_settings
+from finops_agent.config import Settings, make_settings, model_name, use_settings
 from finops_agent.onboarding import check_connectivity
 from finops_agent.tools.assets import find_resources, get_inventory
 from finops_agent.tools.billing import get_cost_trend, get_top_cost_drivers
@@ -26,6 +29,28 @@ from .serializers import (
     SpendQuerySerializer,
     TrendQuerySerializer,
 )
+
+logger = logging.getLogger("finops.web")
+
+
+def _chat_failure_message(exc: Exception) -> str:
+    """What to tell the user when the model call fails. Only the error type and HTTP code are logged."""
+    code = exc.code if isinstance(exc, ClientError) else None
+    logger.error("chat failed: %s code=%s", type(exc).__name__, code)
+    if code == 404:
+        return (
+            f"The AI model '{model_name()}' is not available to this project in location "
+            f"'{os.environ.get('GOOGLE_CLOUD_LOCATION', 'global')}'. Ask an admin to set a model that works "
+            "(deploy option -Model); scripts/check_model.ps1 lists the ones this project can call."
+        )
+    if code == 403:
+        return (
+            "Access to the AI model was denied. Check that the Vertex AI API is enabled and that the app's "
+            "service account has roles/aiplatform.user."
+        )
+    if code == 429:
+        return "The AI model is rate limited right now. Try again in a minute."
+    return "The agent failed to answer. Try again."
 
 
 class OnboardThrottle(UserRateThrottle):
@@ -44,18 +69,39 @@ class DashboardThrottle(UserRateThrottle):
     scope = "dashboard"
 
 
+def _default_connection() -> Settings | None:
+    """The project this deployment was set up for (non-secret, set by Terraform); None if not configured or invalid.
+
+    It makes the connection survive sign-out, session expiry and restarts: a user only has to connect by hand
+    to analyse a different project.
+    """
+    project = os.environ.get("FINOPS_DEFAULT_PROJECT_ID", "")
+    sa_email = os.environ.get("FINOPS_DEFAULT_SA_EMAIL", "")
+    table = os.environ.get("FINOPS_DEFAULT_BILLING_TABLE", "")
+    if not (project and sa_email and table):
+        return None
+    try:
+        return make_settings(project, sa_email, table)
+    except ValueError:
+        return None
+
+
 @login_required
 def chat_page(request: HttpRequest) -> HttpResponse:
-    context = {"onboarded": "customer" in request.session}
+    default = _default_connection()
+    context = {
+        "onboarded": "customer" in request.session or default is not None,
+        "default_project": default.customer_project_id if default and "customer" not in request.session else "",
+    }
     return render(request, "chat/chat.html", context)
 
 
 def _session_settings(request: Request) -> Settings | None:
-    """Per-session customer config (non-secret); None until the user has connected a project."""
+    """The project the user connected in this session, else the deployment's default; None if neither."""
     cfg = request.session.get("customer")
     if cfg:
         return make_settings(cfg["project_id"], cfg["sa_email"], cfg["billing_table"])
-    return None
+    return _default_connection()
 
 
 class OnboardView(APIView):
@@ -94,8 +140,8 @@ class ChatView(APIView):
         session_id = request.session.setdefault("chat_session_id", str(uuid.uuid4()))
         try:
             answer = agent_client.ask(settings, str(request.user.pk), session_id, ser.validated_data["message"])
-        except Exception:
-            return Response({"ok": False, "message": "The agent failed to answer. Try again."}, status=502)
+        except Exception as exc:
+            return Response({"ok": False, "message": _chat_failure_message(exc)}, status=502)
         return Response({"ok": True, "answer": answer.text, "sources": answer.sources, "agent": answer.agent})
 
 

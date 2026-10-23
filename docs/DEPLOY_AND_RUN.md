@@ -63,6 +63,7 @@ Pass: tools, login and project checks succeed, then a Terraform plan prints (abo
 | `-InvokerMember`                                                   | Who may open the app (repeatable); defaults to your gcloud account                                                                                                                                                                                                                                     |
 | `-Region` / `-BillingExportDataset` / `-BillingExportLocation` | Defaults: `europe-west1`, `billing_export`, `EU`                                                                                                                                                                                                                                                 |
 | `-UseExistingBillingDataset`                                       | The export dataset already exists (for example you created it by hand): do not create one, and name it exactly with `-BillingExportDataset`. If the name differs from the dataset the export really writes to, the read-only account gets access to the wrong dataset and Connect fails at "Dry-run" |
+| `-Model` / `-VertexLocation` | Gemini model ID for the chat and the Vertex AI location (default `global`). Use when the default model is not available to your project; find one with `scripts/check_model.ps1` |
 | `-ImageTag` / `-SkipBuild`                                       | Pin the image tag / reuse an image that already exists                                                                                                                                                                                                                                                 |
 | `-AutoApprove`                                                     | Skip Terraform's confirmation (otherwise answer `yes`)                                                                                                                                                                                                                                               |
 
@@ -98,13 +99,17 @@ gcloud secrets versions access latest --secret=finops-helper-admin-password --pr
 
 ### 4.2 Connect the project
 
+If you deployed with `-BillingAccountId` (or `-BillingExportTable`), the app is **already connected** to its own project for every user: nothing to do, and it stays connected after sign-out, session expiry and restarts. The Connection tab then says so. Use the steps below only to connect a different project, or if you deployed without a billing account.
+
 Open the **Connection** tab and enter:
 
 - Project ID: `<PROJECT_ID>`
 - Read-only service account: the email the script printed (`finops-helper-ro@<PROJECT_ID>.iam.gserviceaccount.com` by default)
 - Billing export table: `<PROJECT_ID>.<DATASET>.gcp_billing_export_v1_<BILLING_ACCOUNT_ID with _ instead of ->`
 
-Click **Connect and test**: it impersonates the account and dry-runs a query. The connection lives in your browser session, so repeat it after sign-out.
+Click **Connect and test**: it impersonates the account and dry-runs a query. A connection you make by hand lives in your browser session, so it lasts as long as the login (24 hours by default) and is lost on sign-out.
+
+**Sessions:** a login lasts 24 hours, then you sign in again (change it with `DJANGO_SESSION_HOURS`, which the Terraform module does not expose yet). Restarts and scale-out no longer log you out: the admin user is recreated with a fixed password salt derived from the Django secret key, so every instance accepts the same login cookie. Rotating the Django secret key, or changing the admin secret, does sign everyone out.
 
 ### 4.3 Use it
 
@@ -184,8 +189,10 @@ Cloud Run scales to zero. Costs come from Artifact Registry storage, BigQuery qu
 | Connect fails at "Dry-run"         | Wrong table name, no export data yet, or `dataViewer` missing on the dataset. Run `bq show --format=prettyjson <PROJECT>:<DATASET>` and look for the read-only account (role READER) in `access`; if it is missing, the dataset name given to the deploy differs from the one the export writes to: re-run with `-BillingExportDataset <real name> -UseExistingBillingDataset` and your other original options |
 | Overview empty                     | The billing export has no data in that window yet                                                                                                                                                                                                                                                                                                                                                                      |
 | Metrics or Resources empty         | No such resources, or Monitoring/Asset Inventory has not reported yet                                                                                                                                                                                                                                                                                                                                                  |
+| Chat says the AI model is not available (404 NOT_FOUND) | The default Gemini model is retired or not enabled for this project or location. Run `.\scripts\check_model.ps1 -ProjectId <PROJECT_ID>` to list models that answer, then redeploy with `-Model <id>` (and `-VertexLocation <region>` if only a region works) |
 | 429                                | Per-user rate limit (chat 20/min, onboard 5/min, recommendations 10/min, dashboard 60/min)                                                                                                                                                                                                                                                                                                                             |
-| Users or connection vanished       | Instance restarted (SQLite resets) or the browser session ended                                                                                                                                                                                                                                                                                                                                                        |
+| Logged out before 24 hours             | The Django secret key or admin password secret changed, or the app was deployed before the fixed-salt bootstrap. Sign in once more |
+| Extra users or a manual connection vanished | Instance restarted (SQLite resets, only the admin is recreated) or the 24-hour session ended |                                                                                                                                                                                                                                                                                                                                                        |
 
 ## 11. Known limits
 

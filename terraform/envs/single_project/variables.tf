@@ -44,6 +44,30 @@ variable "billing_account_id" {
   default     = null
 }
 
+variable "readonly_sa_account_id" {
+  description = "account_id of the read-only service account (also used to pre-connect the app)."
+  type        = string
+  default     = "finops-helper-ro"
+}
+
+variable "billing_export_table" {
+  description = "Full billing export table <project>.<dataset>.<table> to pre-connect. Default: derived from billing_account_id when that is set; without either the app needs a manual Connect."
+  type        = string
+  default     = null
+}
+
+variable "model" {
+  description = "Gemini model ID for the chat agent. Empty keeps the app default; set it if the default is not available to the project."
+  type        = string
+  default     = ""
+}
+
+variable "vertex_ai_location" {
+  description = "Vertex AI location used for the model (global or a region such as europe-west1)."
+  type        = string
+  default     = "global"
+}
+
 variable "recommender_locations" {
   description = "Comma-separated zones/regions to query for recommendations, for example <ZONE>,<REGION>. Empty disables them."
   type        = string

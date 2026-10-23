@@ -11,6 +11,21 @@ locals {
   ]
 }
 
+locals {
+  model_env = var.model == "" ? {} : { FINOPS_MODEL = var.model }
+
+  # Only set when all three parts are provided; the app ignores a partial default.
+  default_connection_env = (
+    var.default_connection.project_id != "" && var.default_connection.sa_email != "" && var.default_connection.billing_table != ""
+    ? {
+      FINOPS_DEFAULT_PROJECT_ID    = var.default_connection.project_id
+      FINOPS_DEFAULT_SA_EMAIL      = var.default_connection.sa_email
+      FINOPS_DEFAULT_BILLING_TABLE = var.default_connection.billing_table
+    }
+    : {}
+  )
+}
+
 resource "google_project_service" "required" {
   for_each = var.enable_apis ? toset(local.required_apis) : toset([])
 
@@ -122,6 +137,14 @@ resource "google_cloud_run_v2_service" "app" {
         }
       }
 
+      dynamic "env" {
+        for_each = merge(local.default_connection_env, local.model_env)
+
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
       env {
         name  = "DJANGO_ALLOWED_HOSTS"
         value = var.allowed_hosts

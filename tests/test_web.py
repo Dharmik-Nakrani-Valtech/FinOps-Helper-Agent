@@ -6,6 +6,7 @@ from django.core.cache import cache
 from django.test import Client
 from google.api_core.exceptions import Forbidden, NotFound
 from google.auth.exceptions import RefreshError
+from google.genai.errors import ClientError
 
 from fakes import installed_fakes
 from finops_agent import onboarding
@@ -85,6 +86,45 @@ def test_chat_reports_which_specialist_answered(connected):
     with patch.object(views.agent_client, "ask", return_value=out):
         body = post(connected, "/api/chat", {"message": "idle disks?"}).json()
     assert body["agent"] == "optimization_advisor"
+
+
+def _chat_with_error(connected, exc, monkeypatch=None):
+    with patch.object(views.agent_client, "ask", side_effect=exc):
+        return post(connected, "/api/chat", {"message": "hi"})
+
+
+def _client_error(code, status):
+    return ClientError(code, {"error": {"code": code, "message": "details", "status": status}})
+
+
+def test_chat_model_not_found_names_the_model_and_the_fix(connected, monkeypatch):
+    monkeypatch.setenv("FINOPS_MODEL", "gemini-test-model")
+    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "europe-west1")
+    r = _chat_with_error(connected, _client_error(404, "NOT_FOUND"))
+    msg = r.json()["message"]
+    assert r.status_code == 502 and r.json()["ok"] is False
+    assert "gemini-test-model" in msg and "europe-west1" in msg and "-Model" in msg and "check_model.ps1" in msg
+
+
+def test_chat_model_access_denied_points_at_the_role(connected):
+    msg = _chat_with_error(connected, _client_error(403, "PERMISSION_DENIED")).json()["message"]
+    assert "roles/aiplatform.user" in msg
+
+
+def test_chat_model_rate_limit_says_try_again(connected):
+    msg = _chat_with_error(connected, _client_error(429, "RESOURCE_EXHAUSTED")).json()["message"]
+    assert "rate limited" in msg
+
+
+def test_chat_other_failures_stay_generic_and_leak_nothing(connected):
+    msg = _chat_with_error(connected, RuntimeError("secret detail demo-sandbox-0001")).json()["message"]
+    assert msg == "The agent failed to answer. Try again."
+
+
+def test_chat_failure_logs_only_type_and_code(connected, caplog):
+    caplog.set_level("ERROR", logger="finops.web")
+    _chat_with_error(connected, _client_error(404, "NOT_FOUND"))
+    assert "ClientError" in caplog.text and "404" in caplog.text and "details" not in caplog.text
 
 
 def test_chat_input_limits(client):

@@ -76,6 +76,8 @@ else:
 
 # Stateless signed-cookie sessions: onboarding config and chat session IDs only, no secrets.
 SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
+# How long a login (and the connected project kept in the same cookie) lasts. Default 24 hours.
+SESSION_COOKIE_AGE = int(os.environ.get("DJANGO_SESSION_HOURS", "24")) * 3600
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
 SESSION_COOKIE_SECURE = not DEBUG

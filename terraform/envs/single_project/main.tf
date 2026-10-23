@@ -28,6 +28,13 @@ locals {
     var.billing_export_dataset_id,
     "gcp_billing_export_v1_${replace(var.billing_account_id, "-", "_")}",
   ])
+
+  # Read-only SA email is deterministic, so the platform can be pre-connected to it without a module cycle.
+  readonly_sa_email = "${var.readonly_sa_account_id}@${var.project_id}.iam.gserviceaccount.com"
+
+  default_billing_table = (
+    var.billing_export_table != null ? var.billing_export_table : local.expected_billing_table != null ? local.expected_billing_table : ""
+  )
 }
 
 module "billing_export" {
@@ -49,12 +56,22 @@ module "platform" {
   recommender_locations     = var.recommender_locations
   image                     = var.platform_image
   django_superuser_username = var.django_superuser_username
+  model                     = var.model
+  vertex_ai_location        = var.vertex_ai_location
+
+  # Pre-connect the app to this project so the connection survives sign-in, expiry and restarts.
+  default_connection = {
+    project_id    = var.project_id
+    sa_email      = local.readonly_sa_email
+    billing_table = local.default_billing_table
+  }
 }
 
 module "customer_onboarding" {
   source = "../../modules/customer_onboarding"
 
   project_id                = var.project_id
+  readonly_sa_account_id    = var.readonly_sa_account_id
   platform_sa_email         = module.platform.platform_sa_email
   billing_export_project_id = var.billing_export_project_id
   billing_export_dataset_id = var.billing_export_dataset_id

@@ -16,7 +16,7 @@ TABLE_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]\.[A-Za-z0-9_]{1,100}\.[A-Z
 LOCATION_RE = re.compile(r"^(global|[a-z]+-[a-z]+[0-9](-[a-z])?)$")
 
 DEFAULT_MAX_BYTES_BILLED = 5 * 1024**3  # 5 GiB hard cap per query
-DEFAULT_MODEL = "gemini-2.5-flash"  # unverified default (VERIFY V15)
+DEFAULT_MODEL = "gemini-3.5-flash"  # unverified default (VERIFY V15)
 
 
 @dataclass(frozen=True)

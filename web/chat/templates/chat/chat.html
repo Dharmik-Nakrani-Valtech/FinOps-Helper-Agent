@@ -158,6 +158,9 @@
     <section role="tabpanel" id="tab-connection" aria-labelledby="tabbtn-connection" hidden>
       <div class="card" id="onboard">
         <h2>Customer project</h2>
+        {% if default_project %}
+        <p class="hint">This deployment is already connected to <strong>{{ default_project }}</strong> and stays connected after you sign in again. Connect below only to analyse a different project.</p>
+        {% endif %}
         <div class="grid3">
           <div><label for="project">Project ID</label><input id="project" maxlength="30" placeholder="my-sandbox-project" autocomplete="off"></div>
           <div><label for="sa">Read-only service account</label><input id="sa" maxlength="100" placeholder="finops-helper-ro@project.iam.gserviceaccount.com" autocomplete="off"></div>
