@@ -200,7 +200,7 @@ resource "google_cloud_run_v2_service" "app" {
   ]
 }
 
-# Never public: only explicitly listed principals may invoke.
+# Only explicitly listed principals may invoke, unless allow_public_access is turned on.
 resource "google_cloud_run_v2_service_iam_member" "invokers" {
   for_each = var.invoker_members
 
@@ -209,6 +209,17 @@ resource "google_cloud_run_v2_service_iam_member" "invokers" {
   name     = google_cloud_run_v2_service.app.name
   role     = "roles/run.invoker"
   member   = each.value
+}
+
+# Opt-in only. Anyone can then reach the URL; Django's login is the gate (roles, lockout, per-user limits).
+resource "google_cloud_run_v2_service_iam_member" "public" {
+  count = var.allow_public_access ? 1 : 0
+
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_service.app.name
+  role     = "roles/run.invoker"
+  member   = "allUsers"
 }
 
 # --- GitHub Actions -> Artifact Registry via Workload Identity Federation (no keys) ---

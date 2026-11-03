@@ -12,6 +12,7 @@
     <p class="hint">Sign in to ask cost questions about your GCP customer.</p>
     <form method="post">{% csrf_token %}
       {{ form.non_field_errors }}
+      {% if lockout_message %}<ul class="errorlist"><li>{{ lockout_message }}</li></ul>{% endif %}
       <p><label for="id_username">Username</label>{{ form.username }}</p>
       <p><label for="id_password">Password</label>{{ form.password }}</p>
       <input type="hidden" name="next" value="{{ next }}">

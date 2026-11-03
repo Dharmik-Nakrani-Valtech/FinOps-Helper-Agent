@@ -55,14 +55,20 @@ variable "enable_apis" {
 }
 
 variable "invoker_members" {
-  description = "IAM members allowed to invoke the service (for example user:<EMAIL> or group:<GROUP>). Empty = nobody; the service is never public."
+  description = "IAM members allowed to invoke the service (for example user:<EMAIL> or group:<GROUP>). Empty = nobody, unless allow_public_access is set."
   type        = set(string)
   default     = []
 
   validation {
     condition     = !contains(var.invoker_members, "allUsers") && !contains(var.invoker_members, "allAuthenticatedUsers")
-    error_message = "Public invokers (allUsers / allAuthenticatedUsers) are not allowed."
+    error_message = "Do not list allUsers / allAuthenticatedUsers here; set allow_public_access = true to make the service public on purpose."
   }
+}
+
+variable "allow_public_access" {
+  description = "Let anyone on the internet reach the Cloud Run URL (roles/run.invoker for allUsers). The app login (roles, lockout) is then the only gate. Off by default; may be blocked by an organisation policy."
+  type        = bool
+  default     = false
 }
 
 variable "allowed_hosts" {

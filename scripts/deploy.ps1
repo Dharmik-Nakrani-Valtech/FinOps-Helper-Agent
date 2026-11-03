@@ -26,6 +26,7 @@ param(
     [string]$BillingExportDataset = "billing_export",
     [string]$BillingExportLocation = "EU",
     [switch]$UseExistingBillingDataset,
+    [switch]$AllowPublicAccess,
     [string]$BillingExportTable = "",
     [string]$Model = "",
     [string]$VertexLocation = "",
@@ -124,6 +125,10 @@ $env:TF_VAR_invoker_members = (ConvertTo-Json -InputObject @($InvokerMember) -Co
 if ($BillingAccountId) { $env:TF_VAR_billing_account_id = $BillingAccountId }
 if ($UseExistingBillingDataset) { $env:TF_VAR_create_billing_dataset = "false" }
 if ($BillingExportTable) { $env:TF_VAR_billing_export_table = $BillingExportTable }
+if ($AllowPublicAccess) {
+    $env:TF_VAR_allow_public_access = "true"
+    Write-Warning "-AllowPublicAccess: anyone on the internet can reach the app URL; the app login (roles, lockout) is the only gate. Use strong passwords. Re-running without this switch makes the app private again."
+}
 if ($Model) { $env:TF_VAR_model = $Model }
 if ($VertexLocation) { $env:TF_VAR_vertex_ai_location = $VertexLocation }
 
@@ -186,7 +191,13 @@ Write-Host ""
 Write-Host "Done. Next steps:" -ForegroundColor Green
 Write-Host "  1. Enable billing export (manual, not retroactive): Cloud Console > Billing > Billing export >"
 Write-Host "     Standard usage cost > Edit settings > project '$ProjectId', dataset '$BillingExportDataset'."
-Write-Host "  2. Open the app:   $($out.proxy_command.value)   then browse http://localhost:8080"
+if ($out.public_access.value) {
+    Write-Host "  2. Open the app directly: $($out.service_url.value)"
+}
+else {
+    Write-Host "  2. Open the app:   $($out.proxy_command.value)   then browse http://localhost:8080"
+    Write-Host "     (private: for a direct URL re-run with -AllowPublicAccess)"
+}
 Write-Host "  3. Sign in as 'admin'. Read the generated password once (do not paste it anywhere):"
 Write-Host "       gcloud secrets versions access latest --secret=$($SecretIds[1]) --project $ProjectId"
 Write-Host "  4. Connection tab values:"

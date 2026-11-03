@@ -2,6 +2,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from chat import agent_client, views
+from django.contrib.auth.models import Group
 from django.core.cache import cache
 from django.test import Client
 from google.api_core.exceptions import Forbidden, NotFound
@@ -34,7 +35,9 @@ def _fake_gcp():
 
 @pytest.fixture
 def user(db, django_user_model):
-    return django_user_model.objects.create_user("tester", password="pw-for-tests-only")  # noqa: S106
+    u = django_user_model.objects.create_user("tester", password="pw-for-tests-only")  # noqa: S106
+    u.groups.add(Group.objects.get(name="Administrator"))  # every feature, but not a superuser
+    return u
 
 
 @pytest.fixture

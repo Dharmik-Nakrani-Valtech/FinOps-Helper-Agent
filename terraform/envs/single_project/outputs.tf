@@ -23,6 +23,11 @@ output "expected_billing_table" {
   value       = local.expected_billing_table
 }
 
+output "public_access" {
+  description = "True when the URL is open to the internet (app login is the only gate)."
+  value       = var.allow_public_access
+}
+
 output "proxy_command" {
   description = "Opens the private service on http://localhost:8080."
   value       = "gcloud run services proxy ${module.platform.service_name} --region ${var.region} --project ${var.project_id}"

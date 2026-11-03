@@ -21,6 +21,7 @@ async function post(url, body) {
 
 function describeError(status, data) {
   if (status === 429) return "Too many requests. Please wait a moment and try again.";
+  if (status === 403 && data && /permission/i.test(data.detail || "")) return data.detail;
   if (status === 401 || status === 403) return "Your session expired. Reload the page and sign in again.";
   if (data && data.message) return data.message;
   if (data && data.detail) return data.detail;
@@ -242,7 +243,8 @@ function renderRecs(data) {
     const b = document.createElement("button");
     b.textContent = "Explain";
     b.addEventListener("click", () => ask(`Explain this recommendation and its risks: ${r.description} (${resource}, ${r.location})`.slice(0, 1000)));
-    act.append(b); tr.append(act);
+    if (TABS.includes("chat")) act.append(b);
+    tr.append(act);
     table.append(tr);
   });
   box.append(table);
@@ -265,11 +267,13 @@ $("recs-load").addEventListener("click", async () => {
 });
 
 /* ---------- tabs ---------- */
-const TABS = ["overview", "recs", "resources", "metrics", "chat", "connection"];
+// Only the tabs this user may open are rendered, so build the list from the page.
+const TABS = [...document.querySelectorAll("nav.tabs button[data-tab]")].map((b) => b.dataset.tab);
 const loaded = {};
 
 function showTab(name) {
-  if (!TABS.includes(name)) name = "overview";
+  if (!TABS.length) return;
+  if (!TABS.includes(name)) name = TABS[0];
   TABS.forEach((t) => {
     $(`tab-${t}`).hidden = t !== name;
     const b = $(`tabbtn-${t}`);

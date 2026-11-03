@@ -53,6 +53,7 @@ module "platform" {
   project_id                = var.project_id
   region                    = var.region
   invoker_members           = var.invoker_members
+  allow_public_access       = var.allow_public_access
   recommender_locations     = var.recommender_locations
   image                     = var.platform_image
   django_superuser_username = var.django_superuser_username

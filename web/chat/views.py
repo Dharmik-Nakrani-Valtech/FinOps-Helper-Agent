@@ -7,6 +7,7 @@ from django.contrib.auth.decorators import login_required
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
 from google.genai.errors import ClientError
+from rest_framework.permissions import BasePermission
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
@@ -53,6 +54,24 @@ def _chat_failure_message(exc: Exception) -> str:
     return "The agent failed to answer. Try again."
 
 
+def requires(permission: str) -> type[BasePermission]:
+    """DRF permission: the signed-in user must hold this Django permission (superusers always do)."""
+
+    class _Requires(BasePermission):
+        message = "You do not have permission to use this. Ask an administrator for access."
+
+        def has_permission(self, request: Request, view: Any) -> bool:
+            user = request.user
+            return bool(user and user.is_authenticated and user.has_perm(permission))
+
+    return _Requires
+
+
+CanViewDashboard = requires("chat.view_dashboard")
+CanChat = requires("chat.use_chat")
+CanConnect = requires("chat.connect_project")
+
+
 class OnboardThrottle(UserRateThrottle):
     scope = "onboard"
 
@@ -89,9 +108,25 @@ def _default_connection() -> Settings | None:
 @login_required
 def chat_page(request: HttpRequest) -> HttpResponse:
     default = _default_connection()
+    onboarded = "customer" in request.session or default is not None
+    user = request.user
+    can_dashboard = user.has_perm("chat.view_dashboard")
+    can_chat = user.has_perm("chat.use_chat")
+    can_connect = user.has_perm("chat.connect_project")
+    # First tab the user may open: the dashboard if connected, else Connection if they can connect.
+    if can_dashboard and (onboarded or not can_connect):
+        start = "overview"
+    elif can_connect:
+        start = "connection"
+    elif can_chat:
+        start = "chat"
+    else:
+        start = ""
     context = {
-        "onboarded": "customer" in request.session or default is not None,
+        "onboarded": onboarded,
         "default_project": default.customer_project_id if default and "customer" not in request.session else "",
+        "start_tab": start,
+        "has_access": bool(start),
     }
     return render(request, "chat/chat.html", context)
 
@@ -105,6 +140,7 @@ def _session_settings(request: Request) -> Settings | None:
 
 
 class OnboardView(APIView):
+    permission_classes = [CanConnect]
     throttle_classes = [OnboardThrottle]
 
     def post(self, request: Request) -> Response:
@@ -127,6 +163,7 @@ class OnboardView(APIView):
 
 
 class ChatView(APIView):
+    permission_classes = [CanChat]
     throttle_classes = [ChatThrottle]
 
     def post(self, request: Request) -> Response:
@@ -135,7 +172,11 @@ class ChatView(APIView):
         settings = _session_settings(request)
         if settings is None:
             return Response(
-                {"ok": False, "message": "Onboard a customer project first (POST /api/onboard)."}, status=409
+                {
+                    "ok": False,
+                    "message": "No project is connected. Ask an administrator to connect one (Connection tab).",
+                },
+                status=409,
             )
         session_id = request.session.setdefault("chat_session_id", str(uuid.uuid4()))
         try:
@@ -148,6 +189,7 @@ class ChatView(APIView):
 class RecommendationsView(APIView):
     """Recommender API results for the dashboard. Calls the tools directly: no LLM, so no extra model cost."""
 
+    permission_classes = [CanViewDashboard]
     throttle_classes = [RecommendationsThrottle]
 
     def get(self, request: Request) -> Response:
@@ -203,6 +245,7 @@ def _tool_error(result: dict[str, Any]) -> Response:
 class _DashboardView(APIView):
     """Read-only dashboard data straight from the fixed-SQL / API tools. No LLM, so no model cost."""
 
+    permission_classes = [CanViewDashboard]
     throttle_classes = [DashboardThrottle]
     query_serializer: type[Any]
 

@@ -7,7 +7,7 @@
   <title>FinOps Dashboard</title>
   <link rel="stylesheet" href="{% static 'chat/app.css' %}">
 </head>
-<body data-start="{% if onboarded %}overview{% else %}connection{% endif %}">
+<body data-start="{{ start_tab }}">
   <header class="top">
     <h1>FinOps Dashboard</h1>
     <div class="top-right">
@@ -18,17 +18,33 @@
   </header>
 
   <nav class="tabs" role="tablist" aria-label="Sections">
+    {% if perms.chat.view_dashboard %}
     <button role="tab" id="tabbtn-overview" aria-controls="tab-overview" data-tab="overview">Overview</button>
     <button role="tab" id="tabbtn-recs" aria-controls="tab-recs" data-tab="recs">Recommendations</button>
     <button role="tab" id="tabbtn-resources" aria-controls="tab-resources" data-tab="resources">Resources</button>
     <button role="tab" id="tabbtn-metrics" aria-controls="tab-metrics" data-tab="metrics">Metrics</button>
+    {% endif %}
+    {% if perms.chat.use_chat %}
     <button role="tab" id="tabbtn-chat" aria-controls="tab-chat" data-tab="chat">Ask AI</button>
+    {% endif %}
+    {% if perms.chat.connect_project %}
     <button role="tab" id="tabbtn-connection" aria-controls="tab-connection" data-tab="connection">Connection
       <span id="conn-badge" class="badge{% if onboarded %} ok{% endif %}">{% if onboarded %}connected{% else %}not connected{% endif %}</span>
     </button>
+    {% endif %}
+    {% if user.is_staff %}
+    <a class="tab-link" id="tab-admin" href="{% url 'admin:index' %}" title="Manage users and access">Admin &#8599;</a>
+    {% endif %}
   </nav>
 
   <main>
+    {% if not has_access %}
+    <section class="card" id="no-access">
+      <h2>No access yet</h2>
+      <p>Your account <strong>{{ request.user.get_username }}</strong> has no role assigned. Ask an administrator to add you to <em>Viewer</em> (dashboard), <em>Analyst</em> (dashboard and AI chat) or <em>Administrator</em>.</p>
+    </section>
+    {% endif %}
+
     <!-- Overview: spend and change, from the fixed-SQL billing tools (no LLM) -->
     <section role="tabpanel" id="tab-overview" aria-labelledby="tabbtn-overview" hidden>
       <div class="filters" aria-label="Filters">

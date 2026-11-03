@@ -74,6 +74,12 @@ variable "recommender_locations" {
   default     = ""
 }
 
+variable "allow_public_access" {
+  description = "Open the Cloud Run URL to the internet so people can use it directly in a browser, protected by the app login. Off by default."
+  type        = bool
+  default     = false
+}
+
 variable "invoker_members" {
   description = "Principals allowed to open the private Cloud Run service, for example user:<you@example.com>. Never public."
   type        = set(string)
