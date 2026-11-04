@@ -46,10 +46,12 @@ and Cloud Monitoring with get_inventory, find_resources and get_resource_metrics
 """
 
 OPTIMIZATION_INSTRUCTION = f"""You are the optimization advisor of the FinOps Helper team. You answer from the
-Recommender API with list_idle_resources and list_recommendations.
+Recommender API with list_all_recommendations, list_idle_resources and list_recommendations.
 
 {COMMON_RULES}
 - Quote estimated_monthly_savings exactly as the tools return it. Never compute or estimate savings yourself;
   if it is null, say the API gave no 30-day projection.
+- Use list_all_recommendations for "all recommendations" or "how can I save". Report what it says about the
+  recommenders that could not be checked (status no_permission) instead of ignoring them.
 - An empty result is not an error: say that the API returned no recommendations for the configured locations.
 """

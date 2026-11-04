@@ -70,6 +70,8 @@ class Recommendation(BaseModel):
     currency: str | None
     projection_duration_days: float | None
     estimated_monthly_savings: float | None  # only set when the API projection covers exactly 30 days
+    priority: str | None = None  # P1 (highest) to P4, as the API reports it
+    recommender_label: str | None = None  # human name of the recommender that produced it
 
 
 class RecommendationsResult(BaseModel):
@@ -96,6 +98,34 @@ class IdleResourcesResult(BaseModel):
     unquantified_count: int  # recommendations without a 30-day cost projection
     partial_errors: list[dict[str, str]]
     note: str = "Savings are copied from the Recommender API cost projection, not computed."
+
+
+class RecommenderStatus(BaseModel):
+    """What happened when one recommender was asked: it answered, was not allowed, does not apply, or failed."""
+
+    recommender_id: str
+    label: str
+    status: Literal["ok", "no_permission", "not_applicable", "error"]
+    locations: list[str]  # where it answered (status ok) or where it was tried
+    count: int  # active recommendations returned
+    detail: str | None = None  # first line of Google's reason for no_permission / error
+
+
+class AllRecommendationsResult(BaseModel):
+    ok: Literal[True] = True
+    data_source: str
+    recommendations: list[Recommendation]
+    recommenders: list[RecommenderStatus]
+    locations_probed: list[str]
+    compute_resources_found: bool
+    total_estimated_monthly_savings: list[SavingsTotal]  # sum of API-provided 30-day projections, per currency
+    unquantified_count: int  # active recommendations without a 30-day cost projection
+    truncated: bool
+    warnings: list[str] = []
+    note: str = (
+        "Active recommendations from every supported recommender that answered. "
+        "Savings are copied from the API cost projection, never computed."
+    )
 
 
 class AssetResource(BaseModel):

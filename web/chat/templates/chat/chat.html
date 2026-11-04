@@ -84,7 +84,8 @@
         <p><button class="primary" id="recs-load">Load recommendations</button></p>
         <div id="recs-msg" class="hint"></div>
         <div id="recs-table"></div>
-        <div class="hint">Idle VMs, disks and IPs, plus machine-type rightsizing. Savings are the Recommender API's own 30-day projections; blank means the API gave none.</div>
+        <div id="recs-checked"></div>
+        <div class="hint">All active recommendations from every supported Google Recommender that applies to this project (Compute, Cloud SQL, Cloud Run, GKE, BigQuery, Cloud Storage and more). Savings are the API's own 30-day projections; blank means the API gave none, as for security or reliability advice. Dismissed or already-applied items are not shown.</div>
       </div>
     </section>
 
@@ -93,12 +94,15 @@
       <div class="card" id="inventory">
         <h2>All resources <span id="inv-count" class="badge"></span></h2>
         <div class="filters">
-          <div><label for="inv-filter">Filter by name, type, location or label</label><input id="inv-filter" maxlength="100" placeholder="e.g. Instance or europe-west1" autocomplete="off"></div>
+          <div><label for="inv-type">Type</label><select id="inv-type"><option value="">All types</option></select></div>
+          <div><label for="inv-filter">Search name, location or label</label><input id="inv-filter" maxlength="100" placeholder="e.g. nightly or europe-west1" autocomplete="off"></div>
+          <button id="inv-clear">Clear filters</button>
           <button class="primary" id="inv-load">Reload inventory</button>
         </div>
         <div id="inv-msg" class="hint" aria-live="polite"></div>
         <div id="inv-types"></div>
         <div id="inv-table"></div>
+        <div id="inv-pager" class="pager"></div>
       </div>
       <div class="card">
         <h2>Search one type <span id="res-count" class="badge"></span></h2>
@@ -175,7 +179,7 @@
       <div class="card" id="onboard">
         <h2>Customer project</h2>
         {% if default_project %}
-        <p class="hint">This deployment is already connected to <strong>{{ default_project }}</strong> and stays connected after you sign in again. Connect below only to analyse a different project.</p>
+        <p class="hint">This deployment is already connected to <strong>{{ default_project }}</strong>, billing table <code>{{ default_table }}</code>, and stays connected after you sign in again. If that is not the table your billing export writes to, connect below with the right one, or redeploy with the right billing options. Connect below only to analyse a different project.</p>
         {% endif %}
         <div class="grid3">
           <div><label for="project">Project ID</label><input id="project" maxlength="30" placeholder="my-sandbox-project" autocomplete="off"></div>

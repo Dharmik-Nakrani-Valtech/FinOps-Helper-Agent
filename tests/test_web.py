@@ -12,6 +12,7 @@ from google.genai.errors import ClientError
 from fakes import installed_fakes
 from finops_agent import onboarding
 from finops_agent.config import make_settings
+from finops_agent.tools import _api
 
 ONBOARD = {
     "project_id": "demo-sandbox-0001",
@@ -263,6 +264,12 @@ def test_page_has_dashboard_tabs(connected):
     assert 'data-start="overview"' in html
 
 
+def test_resources_tab_has_type_filter_and_paging(connected):
+    html = connected.get("/").content.decode()
+    for element_id in ("inv-type", "inv-filter", "inv-clear", "inv-table", "inv-pager"):
+        assert f'id="{element_id}"' in html
+
+
 def test_page_starts_on_connection_tab_until_onboarded(client):
     assert 'data-start="connection"' in client.get("/").content.decode()
 
@@ -286,7 +293,7 @@ def test_recommendations_merges_idle_and_rightsizing(connected):
         "rightsizing",
     }
     assert body["total_estimated_monthly_savings"] == [{"currency": "USD", "amount": pytest.approx(72.8)}]
-    assert len(body["sources"]) == 2 and body["partial_errors"] == []
+    assert len(body["sources"]) == 1 and body["partial_errors"] == []
 
 
 def test_recommendations_requires_onboarding(client):
@@ -295,7 +302,7 @@ def test_recommendations_requires_onboarding(client):
 
 def test_recommendations_tool_error_is_502(connected):
     err = {"ok": False, "error_code": "NOT_CONFIGURED", "message": "Set FINOPS_RECOMMENDER_LOCATIONS"}
-    with patch.object(views, "list_idle_resources", return_value=err):
+    with patch.object(views, "list_all_recommendations", return_value=err):
         r = connected.get("/api/recommendations")
     assert r.status_code == 502 and "FINOPS_RECOMMENDER_LOCATIONS" in r.json()["message"]
 
@@ -422,3 +429,89 @@ def test_dashboard_uses_no_llm(connected):
         for path in ("spend", "trend", "inventory", "metrics"):
             connected.get(f"/api/dashboard/{path}")
     ask.assert_not_called()
+
+
+def test_recommendations_work_with_no_configured_locations_through_discovery(connected, monkeypatch):
+    monkeypatch.setenv("FINOPS_RECOMMENDER_LOCATIONS", "")  # nothing configured: taken from the project's resources
+    body = connected.get("/api/recommendations").json()
+    assert body["ok"] is True
+    kinds = {x["recommender_type"] for x in body["recommendations"]}
+    assert kinds == {"idle_vm", "idle_disk", "idle_ip", "rightsizing"}
+
+
+def test_empty_recommendations_explain_why_and_show_what_the_project_contains(connected, monkeypatch):
+    monkeypatch.setenv("FINOPS_RECOMMENDER_LOCATIONS", "")
+
+    def search(request):
+        if request.get("asset_types"):  # the location discovery: no VMs, disks or addresses
+            return []
+        rows = []
+        for asset_type, n in (("run.googleapis.com/Service", 2), ("bigquery.googleapis.com/Dataset", 1)):
+            for i in range(n):
+                row = MagicMock(asset_type=asset_type, display_name=f"x{i}", location="europe-west1", state="ACTIVE")
+                row.name = f"//x/{asset_type}/{i}"
+                row.labels = {}
+                rows.append(row)
+        return rows
+
+    asset = MagicMock()
+    asset.search_all_resources.side_effect = lambda request: search(request)
+    _api.set_client("asset", asset)
+    body = connected.get("/api/recommendations").json()
+    assert body["ok"] is True and body["recommendations"] == []
+    assert body["total_estimated_monthly_savings"] == [] and body["partial_errors"] == []
+    joined = " ".join(body["notes"])
+    assert "No Compute Engine VMs, disks or IP addresses were found" in joined
+    assert "2 run / Service" in joined and "1 bigquery / Dataset" in joined
+
+
+def test_recommendations_have_no_notes_when_there_are_results(connected):
+    assert connected.get("/api/recommendations").json()["notes"] == []
+
+
+def test_recommendations_endpoint_reports_what_each_recommender_did(connected):
+    body = connected.get("/api/recommendations").json()
+    by_id = {r["recommender_id"]: r for r in body["recommenders"]}
+    assert by_id["google.compute.disk.IdleResourceRecommender"]["status"] == "ok"
+    assert by_id["google.compute.disk.IdleResourceRecommender"]["count"] == 1
+    assert by_id["google.cloudsql.instance.IdleRecommender"]["status"] == "not_applicable"
+    assert len(body["recommenders"]) == 13 and body["truncated"] is False
+    rows = body["recommendations"]
+    assert all(r["recommender_label"] for r in rows)
+    savings = [r["estimated_monthly_savings"] for r in rows]
+    assert savings == sorted(savings, reverse=True)  # biggest saving first
+
+
+def test_recommendations_endpoint_tells_which_recommenders_were_not_allowed(connected):
+    from google.api_core.exceptions import NotFound, PermissionDenied
+
+    def listing(request):
+        rec_id = request["parent"].rsplit("/", 1)[-1]
+        if rec_id == "google.cloudsql.instance.IdleRecommender":
+            raise PermissionDenied("Permission recommender.cloudsqlInstanceIdleRecommendations.list denied on project")
+        raise NotFound("nope")
+
+    client = MagicMock()
+    client.list_recommendations.side_effect = listing
+    _api.set_client("recommender", client)
+    body = connected.get("/api/recommendations").json()
+    joined = " ".join(body["notes"])
+    assert "lacks permission" in joined and "Unused Cloud SQL instance" in joined
+    assert "recommender.cloudsqlInstanceIdleRecommendations.list" in joined  # the permission name is not mangled
+    assert "-RecommenderRoles" in joined
+
+
+def test_the_note_for_missing_permissions_points_at_the_role_finder(connected):
+    from google.api_core.exceptions import NotFound, PermissionDenied
+
+    def listing(request):
+        if request["parent"].endswith("google.run.service.CostRecommender"):
+            raise PermissionDenied("Permission 'recommender.runServiceCostRecommendations.list' denied on resource 'x'")
+        raise NotFound("nope")
+
+    client = MagicMock()
+    client.list_recommendations.side_effect = listing
+    _api.set_client("recommender", client)
+    joined = " ".join(connected.get("/api/recommendations").json()["notes"])
+    assert "Permission recommender.runServiceCostRecommendations.list denied" in joined
+    assert "scripts/find_recommender_roles.ps1" in joined and "-RecommenderRoles" in joined

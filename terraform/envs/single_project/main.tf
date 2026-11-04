@@ -15,18 +15,23 @@ terraform {
 provider "google" {
   project = var.project_id
   region  = var.region
+  # Slow networks (VPN, proxy, corporate firewall) can exceed the 120 s default per HTTP request.
+  request_timeout = "300s"
 }
 
 locals {
-  # Create the export dataset here unless it already exists (same project or another one).
-  create_dataset = var.create_billing_dataset && var.billing_export_project_id == null
+  # Create the export dataset here unless it already exists. An export project that IS this project still counts
+  # as "here"; another project means the dataset already lives there and is only read.
+  create_dataset = var.create_billing_dataset && (var.billing_export_project_id == null || var.billing_export_project_id == var.project_id)
   export_project = coalesce(var.billing_export_project_id, var.project_id)
 
-  # Same naming the standard export uses; only a hint, the table exists once the export has data.
+  # Same naming Google uses for each export kind; only a hint, the table exists once the export has data.
+  export_table_prefix = var.billing_export_kind == "detailed" ? "gcp_billing_export_resource_v1_" : "gcp_billing_export_v1_"
+
   expected_billing_table = var.billing_account_id == null ? null : join(".", [
     local.export_project,
     var.billing_export_dataset_id,
-    "gcp_billing_export_v1_${replace(var.billing_account_id, "-", "_")}",
+    "${local.export_table_prefix}${replace(var.billing_account_id, "-", "_")}",
   ])
 
   # Read-only SA email is deterministic, so the platform can be pre-connected to it without a module cycle.
@@ -58,6 +63,8 @@ module "platform" {
   image                     = var.platform_image
   django_superuser_username = var.django_superuser_username
   model                     = var.model
+  max_bytes_billed          = var.max_bytes_billed_gib == null ? 0 : floor(var.max_bytes_billed_gib * 1073741824)
+  partition_mode            = var.partition_mode
   vertex_ai_location        = var.vertex_ai_location
 
   # Pre-connect the app to this project so the connection survives sign-in, expiry and restarts.
@@ -76,6 +83,7 @@ module "customer_onboarding" {
   platform_sa_email         = module.platform.platform_sa_email
   billing_export_project_id = var.billing_export_project_id
   billing_export_dataset_id = var.billing_export_dataset_id
+  recommender_roles         = var.recommender_roles
 
   depends_on = [module.billing_export]
 }

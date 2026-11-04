@@ -18,7 +18,7 @@ from finops_agent.onboarding import check_connectivity
 from finops_agent.tools.assets import find_resources, get_inventory
 from finops_agent.tools.billing import get_cost_trend, get_top_cost_drivers
 from finops_agent.tools.metrics import get_resource_metrics
-from finops_agent.tools.recommender import list_idle_resources, list_recommendations
+from finops_agent.tools.recommender import NO_COMPUTE_NOTE, list_all_recommendations
 
 from . import agent_client
 from .serializers import (
@@ -125,6 +125,10 @@ def chat_page(request: HttpRequest) -> HttpResponse:
     context = {
         "onboarded": onboarded,
         "default_project": default.customer_project_id if default and "customer" not in request.session else "",
+        # dataset.table only (the project is shown separately): lets an admin spot a wrong default at a glance
+        "default_table": default.billing_table.split(".", 1)[1]
+        if default and "customer" not in request.session
+        else "",
         "start_tab": start,
         "has_access": bool(start),
     }
@@ -186,8 +190,37 @@ class ChatView(APIView):
         return Response({"ok": True, "answer": answer.text, "sources": answer.sources, "agent": answer.agent})
 
 
+def _recommendation_notes(result: dict[str, Any], inventory: dict[str, Any] | None) -> list[str]:
+    """Plain-language reasons shown next to the table: what could not be checked, and why it may be empty."""
+    notes = list(result["warnings"])
+    if not result["compute_resources_found"]:
+        notes.append(NO_COMPUTE_NOTE)
+    blocked = [r for r in result["recommenders"] if r["status"] == "no_permission"]
+    if blocked:
+        listed = "; ".join(f"{r['label']} ({r['detail'] or 'permission denied'})" for r in blocked)
+        notes.append(
+            f"Not checked, the read-only account lacks permission: {listed}. "
+            "Grant the matching recommender viewer role (deploy option -RecommenderRoles; "
+            "scripts/find_recommender_roles.ps1 finds the role for a permission) to include them."
+        )
+    if not result["recommendations"]:
+        answered = [r for r in result["recommenders"] if r["status"] == "ok"]
+        notes.append(
+            f"No active recommendations were returned by the {len(answered)} recommender(s) that answered."
+            if answered
+            else "No recommender answered for this project's locations."
+        )
+        if inventory and inventory.get("ok") and inventory["by_type"]:
+            top = ", ".join(
+                f"{t['count']} {t['asset_type'].replace('.googleapis.com/', ' / ')}" for t in inventory["by_type"][:6]
+            )
+            suffix = f" (first {inventory['total']} resources)" if inventory["truncated"] else ""
+            notes.append(f"What this project does contain{suffix}: {top}.")
+    return notes
+
+
 class RecommendationsView(APIView):
-    """Recommender API results for the dashboard. Calls the tools directly: no LLM, so no extra model cost."""
+    """Every active recommendation from every supported recommender, straight from the API (no LLM)."""
 
     permission_classes = [CanViewDashboard]
     throttle_classes = [RecommendationsThrottle]
@@ -196,36 +229,33 @@ class RecommendationsView(APIView):
         settings = _session_settings(request)
         if settings is None:
             return Response(
-                {"ok": False, "message": "Onboard a customer project first (POST /api/onboard)."}, status=409
+                {
+                    "ok": False,
+                    "message": "No project is connected. Ask an administrator to connect one (Connection tab).",
+                },
+                status=409,
             )
         with use_settings(settings):
-            idle = list_idle_resources()
-            rightsizing = list_recommendations("rightsizing")
-        if not idle.get("ok"):
-            return Response({"ok": False, "message": idle.get("message", "Recommendations unavailable.")}, status=502)
-        recommendations = list(idle["recommendations"])
-        partial_errors = list(idle["partial_errors"])
-        sources = [idle["data_source"]]
-        totals = {t["currency"]: t["amount"] for t in idle["total_estimated_monthly_savings"]}
-        unquantified = idle["unquantified_count"]
-        if rightsizing.get("ok"):
-            sources.append(rightsizing["data_source"])
-            for r in rightsizing["recommendations"]:
-                recommendations.append(r)
-                if r["estimated_monthly_savings"] is None or r["currency"] is None:
-                    unquantified += 1
-                else:
-                    totals[r["currency"]] = totals.get(r["currency"], 0.0) + r["estimated_monthly_savings"]
-        else:
-            partial_errors.append({"recommender_type": "rightsizing", "error_code": rightsizing.get("error_code", "")})
+            result = list_all_recommendations()
+            # Nothing to list: show what the project does contain, so an empty tab is explained.
+            inventory = get_inventory(500) if result.get("ok") and not result["recommendations"] else None
+        if not result.get("ok"):
+            return Response({"ok": False, "message": result.get("message", "Recommendations unavailable.")}, status=502)
         return Response(
             {
                 "ok": True,
-                "recommendations": recommendations,
-                "total_estimated_monthly_savings": [{"currency": c, "amount": a} for c, a in sorted(totals.items())],
-                "unquantified_count": unquantified,
-                "partial_errors": partial_errors,
-                "sources": sources,
+                "recommendations": result["recommendations"],
+                "total_estimated_monthly_savings": result["total_estimated_monthly_savings"],
+                "unquantified_count": result["unquantified_count"],
+                "truncated": result["truncated"],
+                "recommenders": result["recommenders"],
+                "partial_errors": [
+                    {"recommender_type": r["recommender_id"], "error_code": "ERROR"}
+                    for r in result["recommenders"]
+                    if r["status"] == "error"
+                ],
+                "notes": _recommendation_notes(result, inventory),
+                "sources": [result["data_source"]],
             }
         )
 

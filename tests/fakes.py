@@ -24,9 +24,17 @@ class FakeRecommenderClient:
         from google.cloud import recommender_v1
 
         parent = request["parent"]
-        if "/locations/us-central1-a/" not in parent:
+        rec_id = parent.rsplit("/", 1)[-1]
+        if rec_id not in _REC_JSON:  # a recommender this synthetic project does not have
+            from google.api_core.exceptions import NotFound
+
+            raise NotFound(f"recommender {rec_id} not found")
+        location = parent.split("/locations/")[1].split("/")[0]
+        # Like the real API: the address recommender is regional, the others are zonal.
+        expected = "us-central1" if rec_id == "google.compute.address.IdleResourceRecommender" else "us-central1-a"
+        if location != expected:
             return []
-        subtype, desc, cost = _REC_JSON[parent.rsplit("/", 1)[-1]]
+        subtype, desc, cost = _REC_JSON[rec_id]
         units = int(cost)
         doc = {
             "name": f"{parent}/recommendations/fake-1",

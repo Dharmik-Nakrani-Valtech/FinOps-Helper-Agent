@@ -1,94 +1,140 @@
 # Deploy and run FinOps Helper
 
-How to deploy the whole system into one GCP project, run it day to day, update it and remove it. After deploying, check each tab with the table in 4.3 and the troubleshooting table in section 10.
+The complete guide: deploy the whole system into one GCP project, check it, run it day to day, update it and remove it.
 
 Placeholders are in `<...>`. Never put real project IDs or secrets in the repo, and never create service account key files.
+
+## 0. The short version
+
+1. Sign in with an account that **owns the project** (section 2).
+2. Make sure `terraform/envs/single_project` has **no** `terraform.tfvars` (section 3.1).
+3. Decide your billing export case and access mode with the table in 3.2.
+4. Dry run: `.\scripts\deploy.ps1 -ProjectId <PROJECT_ID> <options> -PlanOnly`
+5. Deploy: the same command without `-PlanOnly`.
+6. If the billing export is not switched on yet, switch it on in Cloud Console (3.4).
+7. Open the printed URL, sign in as `admin` (4.1) and check each tab (4.3).
 
 ## 1. What gets deployed
 
 ```
-You (browser) -> gcloud run services proxy -> Cloud Run: Django + AI agent
-                                               |  runs as the platform service account
-                                               v  (impersonation, no keys)
-                     read-only service account in the same project
-                     |-- BigQuery billing export dataset  (cost)
-                     |-- Cloud Asset Inventory            (all resources)
-                     |-- Cloud Monitoring                 (metrics)
-                     '-- Recommender API                  (recommendations)
-                     Vertex AI (Gemini) answers the chat; dashboard tabs call no LLM
+Browser --> Cloud Run URL (public + app login)      or      gcloud run services proxy (private)
+                |
+                v
+     Cloud Run: Django + AI agent, running as the platform service account
+                |  impersonation, no keys
+                v
+     read-only service account in the same project
+        |-- BigQuery billing export dataset   (cost)
+        |-- Cloud Asset Inventory             (all resources)
+        |-- Cloud Monitoring                  (metrics)
+        '-- Recommender API                   (recommendations)
+     Vertex AI (Gemini) answers the chat; the dashboard tabs call no model
 ```
 
-| Created by Terraform (`terraform/envs/single_project`)                         | Not created                                                     |
+| Created by Terraform (`terraform/envs/single_project`)                           | Not created                                                     |
 | -------------------------------------------------------------------------------- | --------------------------------------------------------------- |
 | Required APIs, platform and read-only service accounts, impersonation permission | The GCP project and its billing link                            |
-| Artifact Registry repo, Cloud Run service (private), two empty secrets           | Cloud Billing export (a Console switch)                         |
-| Billing export BigQuery dataset                                                  | A database (users and sessions use SQLite and reset on restart) |
+| Artifact Registry repo, Cloud Run service, two secrets (values added by script)  | Cloud Billing export itself (a Console switch)                  |
+| Billing export BigQuery dataset (unless you point at an existing one)            | A database (users and sessions use SQLite and reset on restart) |
 | Read-only roles: BigQuery, Asset, Monitoring, Recommender                        | Terraform remote state (state is local)                         |
 
 ## 2. Prerequisites
 
 1. An existing GCP project with a billing account linked.
-2. Your user is Owner on it (or has IAM admin, service account admin, service usage admin, Secret Manager admin, Cloud Run admin, Artifact Registry admin and BigQuery admin).
+2. An account that can manage it: **Owner** is simplest. Narrower roles work only if they cover service usage, IAM and service accounts, Secret Manager, Cloud Run, Artifact Registry, BigQuery and Cloud Build.
 3. `gcloud` and `terraform` (1.5 or later) on PATH; Windows PowerShell 5.1 or PowerShell 7.
-4. Sign in twice:
+4. Sign in twice, **as the account from step 2**:
    ```powershell
    gcloud auth login
    gcloud auth application-default login
    ```
-5. You can open Cloud Console > Billing > Billing export for the billing account (needed once, in step 3.3).
+   Terraform uses the second login (application default credentials), which can be a different account from the first. The script prints both, warns if they differ, and checks that the Terraform identity holds the permissions it needs before changing anything.
+5. For the billing export (3.4): a billing role on the billing account that pays for the project (for example Billing Account Administrator or Costs Manager). If a different person holds it, they do that one step.
 
 ## 3. Deploy
 
-### 3.1 Dry run (changes nothing)
+### 3.1 Before the first run
+
+- **No variable file.** Terraform applies `terraform.tfvars` / `*.auto.tfvars` over the options this script passes, so old values (project, dataset, model, even the container image) would silently win. The script refuses to run while one exists in `terraform/envs/single_project`. Rename it: `Rename-Item terraform\envs\single_project\terraform.tfvars terraform.tfvars.disabled`.
+- **One Terraform state per project.** The script selects a workspace named after the project, so deploying to project B never touches what was created for project A (see 11 for moving an older deployment in).
+- **A model your project can call** (the default may be unavailable to new projects):
+  ```powershell
+  .\scripts\check_model.ps1 -ProjectId <PROJECT_ID>
+  ```
+  It tests Gemini models with a tiny prompt and prints a working ID; pass it as `-Model <id>` (and `-VertexLocation <region>` if only a region works).
+
+### 3.2 Choose your options
+
+| Question                                                  | Options to add                                                                                                                       |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Billing export not set up yet                             | Nothing: an empty dataset `billing_export` is created; you then switch the export on (3.4). Add `-BillingAccountId <ID>` so the app is pre-connected |
+| Export dataset already exists **in this project**         | `-UseExistingBillingDataset -BillingExportDataset <dataset>`                                                                         |
+| Export dataset is in **another project** (central billing)| `-BillingExportProject <project> -BillingExportDataset <dataset>` (your account needs rights to grant read access on that dataset)    |
+| Export type                                               | Standard is assumed. For the Detailed export add `-DetailedExport`, or pass the exact table: `-BillingExportTable <project>.<dataset>.<table>` (the full name) |
+| Who opens the app                                         | Private (default): `-InvokerMember "user:<you@example.com>"` and use the proxy. Public URL protected by the app login: `-AllowPublicAccess` |
+| Recommendations                                           | Nothing: zones and regions are discovered from your VMs, disks and addresses. Or `-RecommenderLocations europe-west1-b,europe-west1-c` (no spaces) |
+
+All options:
+
+| Option                                                  | Meaning                                                                                                                              |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `-ProjectId`                                            | Required. The project to deploy into                                                                                                 |
+| `-BillingAccountId`                                     | Billing account ID; derives the expected export table name so the app can pre-connect                                                |
+| `-BillingExportTable`                                   | Exact full table `<project>.<dataset>.<table>` (wins over the derived name)                                                          |
+| `-DetailedExport`                                       | The export is the Detailed usage cost export (`gcp_billing_export_resource_v1_<ACCOUNT>`, one row per resource)                      |
+| `-UseExistingBillingDataset`                            | Do not create the dataset; it must already exist with exactly `-BillingExportDataset`                                                |
+| `-BillingExportProject`                                 | The dataset lives in another project; it is only read, never created                                                                 |
+| `-BillingExportDataset` / `-BillingExportLocation`      | Dataset name and location for a new dataset. Defaults: `billing_export`, `EU`                                                        |
+| `-AllowPublicAccess`                                    | Open the Cloud Run URL to the internet (4.1). Off by default. Pass it on **every** deploy or the URL becomes private again           |
+| `-InvokerMember`                                        | Who may open the private service (repeatable); defaults to your gcloud account                                                       |
+| `-MaxBytesBilledGiB`                                   | Per-query BigQuery byte cap in GiB (1 to 1024; default 5). Raise it if cost queries fail with `BYTE_CAP_EXCEEDED`, which a large Detailed export can cause. Queries are billed by bytes scanned |
+| `-PartitionMode`                                        | `ingestion` (default: the billing table is partitioned by load time) or `usage_start_time` (partitioned by that column). Needed if cost queries fail with `PARTITION_MODE_MISMATCH` |
+| `-RecommenderRoles`                                     | Extra read-only recommender viewer roles for the read-only account (comma-separated). Allowed: `roles/recommender.<name>Viewer` (for example `roles/recommender.cloudsqlViewer`) and the generic `roles/recommender.viewer`, which covers every recommender and is the simplest; admin, editor and service roles such as `roles/run.viewer` are rejected. `roles/recommender.computeViewer` is always kept. Needed for the recommenders the tab lists as "Needs permission" |
+| `-Parallelism`                                          | Concurrent Google API calls in Terraform (default: Terraform's 10). Lower it, for example `3`, on a slow or flaky network |
+| `-Model` / `-VertexLocation`                            | Gemini model ID and Vertex AI location (default `global`)                                                                            |
+| `-RecommenderLocations`                                 | Optional comma-separated zones; junk that is not a GCP zone or region is rejected                                                    |
+| `-Region`                                               | Cloud Run and registry region. Default `europe-west1`                                                                                |
+| `-ImageTag` / `-SkipBuild`                              | Pin the image tag / reuse an image that already exists                                                                               |
+| `-PlanOnly` / `-AutoApprove`                            | Dry run, no changes / skip Terraform's confirmation prompts                                                                          |
+
+### 3.3 Run it
+
+Dry run first (changes nothing except enabling two bootstrap APIs and creating the project's state workspace):
 
 ```powershell
-.\scripts\deploy.ps1 -ProjectId <PROJECT_ID> -PlanOnly
+.\scripts\deploy.ps1 -ProjectId <PROJECT_ID> -PlanOnly <your options>
 ```
 
-Pass: tools, login and project checks succeed, then a Terraform plan prints (about 34 resources to add). Read it.
-
-### 3.2 Deploy
+Pass: the identity and permission lines look right, then a Terraform plan prints (about 34 resources to add on a fresh project; fewer if you reuse an existing dataset). Read it, then run the same command without `-PlanOnly`. Example for an export dataset that exists in the same project, public URL:
 
 ```powershell
-.\scripts\deploy.ps1 -ProjectId <PROJECT_ID> `
-  -BillingAccountId <BILLING_ACCOUNT_ID> `
-  -RecommenderLocations "<ZONE>,<REGION>" `
-  -InvokerMember "user:<you@example.com>"
+.\scripts\deploy.ps1 -ProjectId <PROJECT_ID> -AllowPublicAccess `
+  -UseExistingBillingDataset -BillingExportDataset <DATASET> `
+  -BillingExportTable <PROJECT_ID>.<DATASET>.<EXPORT_TABLE> `
+  -Model <WORKING_MODEL_ID>
 ```
 
-| Option                                                               | Meaning                                                                                                                                                                                                                                                                                                |
-| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `-BillingAccountId`                                                | Optional; only used to print the expected export table name                                                                                                                                                                                                                                            |
-| `-RecommenderLocations`                                            | Zones/regions of your VMs, disks and IPs; leave out if none yet                                                                                                                                                                                                                                        |
-| `-AllowPublicAccess`                                               | Open the Cloud Run URL to the internet so it works directly in a browser, protected by the app login. Off by default. Pass it on every deploy or the URL becomes private again                                                                                                                         |
-| `-InvokerMember`                                                   | Who may open the app (repeatable); defaults to your gcloud account                                                                                                                                                                                                                                     |
-| `-Region` / `-BillingExportDataset` / `-BillingExportLocation` | Defaults: `europe-west1`, `billing_export`, `EU`                                                                                                                                                                                                                                                 |
-| `-UseExistingBillingDataset`                                       | The export dataset already exists (for example you created it by hand): do not create one, and name it exactly with `-BillingExportDataset`. If the name differs from the dataset the export really writes to, the read-only account gets access to the wrong dataset and Connect fails at "Dry-run" |
-| `-Model` / `-VertexLocation`                                     | Gemini model ID for the chat and the Vertex AI location (default `global`). Use when the default model is not available to your project; find one with `scripts/check_model.ps1`                                                                                                                   |
-| `-ImageTag` / `-SkipBuild`                                       | Pin the image tag / reuse an image that already exists                                                                                                                                                                                                                                                 |
-| `-AutoApprove`                                                     | Skip Terraform's confirmation (otherwise answer `yes`)                                                                                                                                                                                                                                               |
+What the script does, in order (safe to re-run; finished work is skipped):
 
-What it does, in order (safe to re-run; finished work is skipped):
+1. **Preflight:** tools, no variable file, location format, the gcloud account and the Terraform identity with its permissions on the project, project visible, billing enabled (warning only), and that an "existing" billing dataset really exists (it lists the datasets it can see if not). Then it enables two bootstrap APIs, runs `terraform init` and selects the project's workspace.
+2. **Terraform stage 1:** APIs, platform service account, Artifact Registry, two **empty** secrets.
+3. **Secrets:** generates a random Django key and admin password into Secret Manager. They are never printed and never enter Terraform state; a secret that already has a value is left alone.
+4. **Image:** builds the container with Cloud Build (up to 3 attempts).
+5. **Terraform stage 2:** Cloud Run, read-only service account, impersonation, billing dataset access (and the dataset if it is created here).
 
-1. Checks tools, login, project and billing; enables two bootstrap APIs; `terraform init`.
-2. Terraform stage 1: APIs, platform service account, Artifact Registry, two **empty** secrets.
-3. Generates a random Django key and admin password and stores them in Secret Manager. They are never printed and never enter Terraform state. A secret that already has a value is left alone.
-4. Builds the image with Cloud Build (up to 3 attempts).
-5. Terraform stage 2: Cloud Run, read-only service account, impersonation, billing dataset.
+It is two stages because Cloud Run cannot start while a secret it references has no value. At the end it prints the URL (or the proxy command), the admin password command and the values for the Connection tab.
 
-It is two stages because Cloud Run cannot start while a secret it references has no value.
+### 3.4 Switch on billing export (manual, once)
 
-### 3.3 Enable billing export (manual, once)
-
-Cloud Console > Billing > Billing export > **Standard usage cost** > Edit settings. Choose your project and the dataset (`billing_export` by default) and save. The export is not retroactive: history starts now and the first table can take hours to appear.
+Skip this if the export already writes to your dataset. Otherwise: Cloud Console > Billing > Billing export > **Standard usage cost** (or **Detailed usage cost**) > Edit settings. Choose the project and dataset and save. The export is not retroactive: history starts now and the first table can take hours to appear.
 
 ## 4. Run
 
 ### 4.1 Open the app
 
-**Directly at the Cloud Run URL (no proxy).** Deploy with `-AllowPublicAccess` (section 3.2). The script prints the URL at the end (also `terraform output service_url` in `terraform/envs/single_project`), for example `https://finops-helper-<id>.<region>.run.app`. Open it in any browser and sign in. Always pass `-AllowPublicAccess` on later deploys: running without it makes the URL private again.
+**Directly at the Cloud Run URL (no proxy)** when deployed with `-AllowPublicAccess`. The script prints the URL (also `terraform output service_url` in `terraform/envs/single_project`), for example `https://finops-helper-<id>.<region>.run.app`. Open it in any browser and sign in.
 
-What protects a public URL: nobody can use anything without signing in; sign-in locks a username for 5 minutes after 5 wrong attempts (even for the right password); `/admin/` uses the same locked sign-in; passwords set in the admin need 12+ characters and cannot be common or all digits; roles limit what each user can do (4.4); cookies are secure and HTTPS-only. The bootstrap `admin` password is a 64-character random value. What it does not do: hide the login page from the internet, or stop slow guessing spread over many instances, so keep strong passwords. A locked username can be locked by someone else for a few minutes. An organisation policy that restricts public access ("domain restricted sharing") will make the deploy fail at the public IAM step; your project then needs an exception or the private mode below.
+What protects a public URL: nobody can use anything without signing in; sign-in locks a username for 5 minutes after 5 wrong attempts (even for the right password); `/admin/` uses the same locked sign-in; passwords set in the admin need 12+ characters and cannot be common or all digits; roles limit what each user can do (4.4); cookies are secure and HTTPS-only. The bootstrap `admin` password is a 64-character random value. What it does not do: hide the login page from the internet, or stop slow guessing spread over many instances, so keep strong passwords. A locked username can be locked by someone else for a few minutes. For a client's project, confirm that public access is approved; an organisation policy that restricts it ("domain restricted sharing") makes the deploy fail at the public IAM step, and then the private mode below is the way.
 
 **Private mode, through the proxy** (the default without `-AllowPublicAccess`):
 
@@ -96,7 +142,7 @@ What protects a public URL: nobody can use anything without signing in; sign-in 
 gcloud run services proxy finops-helper --region <REGION> --project <PROJECT_ID>
 ```
 
-Browse http://localhost:8080 (keep port 8080: the CSRF allow-list is for that port). The first use asks to install a component, so run it in an interactive terminal. Leave the window open while you use the app. Only accounts in `-InvokerMember` can use the proxy.
+Browse http://localhost:8080 (keep port 8080: the CSRF allow-list is for that port). The first use asks to install a component, so run it in an interactive terminal and leave the window open. Only accounts in `-InvokerMember` can use the proxy.
 
 Sign in as `admin`. Read the generated password once and do not paste it anywhere:
 
@@ -106,42 +152,42 @@ gcloud secrets versions access latest --secret=finops-helper-admin-password --pr
 
 ### 4.2 Connect the project
 
-If you deployed with `-BillingAccountId` (or `-BillingExportTable`), the app is **already connected** to its own project for every user: nothing to do, and it stays connected after sign-out, session expiry and restarts. The Connection tab then says so. Use the steps below only to connect a different project, or if you deployed without a billing account.
-
-Open the **Connection** tab and enter:
+If you deployed with `-BillingAccountId` or `-BillingExportTable`, the app is **already connected** to its own project for every user: nothing to do, and it stays connected after sign-out, session expiry and restarts. Use the Connection tab only to connect a different project, or if you deployed without either option. Enter:
 
 - Project ID: `<PROJECT_ID>`
 - Read-only service account: the email the script printed (`finops-helper-ro@<PROJECT_ID>.iam.gserviceaccount.com` by default)
-- Billing export table: `<PROJECT_ID>.<DATASET>.gcp_billing_export_v1_<BILLING_ACCOUNT_ID with _ instead of ->`
+- Billing export table: the **full** name `<PROJECT>.<DATASET>.<TABLE>` (Standard: `gcp_billing_export_v1_<ACCOUNT_ID with _ instead of ->`; Detailed: `gcp_billing_export_resource_v1_<...>`)
 
-Click **Connect and test**: it impersonates the account and dry-runs a query. A connection you make by hand lives in your browser session, so it lasts as long as the login (24 hours by default) and is lost on sign-out.
+Click **Connect and test**: it impersonates the account and dry-runs a query. A connection made by hand lives in your browser session, so it lasts as long as the login and is lost on sign-out.
 
-**Sessions:** a login lasts 24 hours, then you sign in again (change it with `DJANGO_SESSION_HOURS`, which the Terraform module does not expose yet). Restarts and scale-out no longer log you out: the admin user is recreated with a fixed password salt derived from the Django secret key, so every instance accepts the same login cookie. Rotating the Django secret key, or changing the admin secret, does sign everyone out.
+**Sessions:** a login lasts 24 hours, then you sign in again (`DJANGO_SESSION_HOURS` changes it; the Terraform module does not expose it yet). Restarts and scale-out do not log you out: the admin user is recreated with a fixed password salt derived from the Django secret key, so every instance accepts the same login cookie. Rotating the Django secret key or the admin secret signs everyone out.
 
-### 4.3 Use it
+### 4.3 Use it, and check it works
 
-| Tab             | Shows                                                                                         |
-| --------------- | --------------------------------------------------------------------------------------------- |
-| Overview        | Spend tiles, top cost drivers, change vs previous period (filters: period, group by, compare) |
-| Recommendations | Idle VMs, disks, IPs and rightsizing with the API's own savings estimates                     |
-| Resources       | Every resource in the project by type, plus a one-type search with labels                     |
-| Metrics         | VM CPU, Cloud SQL CPU, bucket size (average and peak)                                         |
-| Ask AI          | Natural-language questions answered only from tool results, with sources                      |
+| Tab             | Shows                                                                                         | If it is empty                                                                 |
+| --------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Overview        | Spend tiles, top cost drivers, change vs previous period (filters: period, group by, compare) | The export has no data in that window yet (it can take hours after enabling it) |
+| Recommendations | **All** active recommendations from every supported Google Recommender that applies to the project (Compute idle VM, disk, IP and rightsizing, Cloud SQL, Cloud Run, GKE, BigQuery, Cloud Storage, images, committed use), sorted by saving, with priority and a list of what was checked | Each recommender that did not apply, or that the read-only account may not read, is listed under "What was checked". Nothing to analyse for a recommender is normal; a missing permission is named exactly |
+| Resources       | Every resource by type (click a bar or pick a type), search, 25 per page, labels, plus a one-type search | Wait a few minutes (Asset Inventory is eventually consistent)                   |
+| Metrics         | VM CPU, Cloud SQL CPU, bucket size (average and peak)                                         | No such resources, or none has a complete UTC day of data yet                   |
+| Ask AI          | Natural-language questions answered only from tool results, with sources                      | A model error message names the fix (see 10)                                    |
+
+To cross-check numbers: compare cost with a BigQuery query on the export table (net cost = cost + credits), resources with `gcloud asset search-all-resources --scope=projects/<PROJECT_ID> --limit=20`, and CPU with Metrics Explorer (`compute.googleapis.com/instance/cpu/utilization`).
 
 ### 4.4 Manage users and roles
 
 Staff users see an **Admin** tab in the app; it opens the admin panel at `/admin/`. There, **Users** is where you add people, deactivate them (untick **Active**) and give them a role. A new user has **no access** until a role is assigned: they sign in and see a "No access yet" notice.
 
-| Role (group)            | Can do                                                                                                                                                                  |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Viewer**        | The dashboard tabs: Overview, Recommendations, Resources, Metrics. No model calls, cannot change the project                                                            |
-| **Analyst**       | Viewer plus the **Ask AI** chat (each question costs model calls)                                                                                                 |
+| Role (group)      | Can do                                                                                                                                                         |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Viewer**        | The dashboard tabs: Overview, Recommendations, Resources, Metrics. No model calls, cannot change the project                                                   |
+| **Analyst**       | Viewer plus the **Ask AI** chat (each question costs model calls)                                                                                              |
 | **Administrator** | Analyst plus connecting a different project and managing users. Adding someone to this role also sets their **Staff status**, which they need to open `/admin/` |
 
 - **What is enforced:** the API checks the role on every request (a forbidden request makes no model or Google call), and the page only shows the tabs the role allows. Superusers (the bootstrap `admin`) can do everything.
 - **Delegation is limited:** an Administrator can manage normal accounts only. They cannot see superusers, cannot set the superuser flag or individual permissions, can only assign the three roles above, and cannot delete their own account. Only a superuser can manage groups and permissions.
-- **Edits to a role stick:** roles are created the first time the app starts and are never overwritten, so a superuser can change what a role allows in the admin (Groups) and a restart keeps that.
-- The database resets on restart (SQLite), so users and role assignments you add are lost then; only the bootstrap `admin` is recreated. A persistent database is needed to keep them.
+- **Edits to a role stick:** roles are created the first time the app starts and never overwritten, so a superuser can change what a role allows (Groups) and a restart keeps it.
+- The database resets on restart (SQLite): users and role assignments you add are lost then; only the bootstrap `admin` is recreated. Keeping them needs a persistent database.
 
 ### 4.5 Logs
 
@@ -156,66 +202,86 @@ Audit lines (one per tool call, project IDs masked) are in Cloud Logging: `resou
 ```powershell
 py -3.12 -m venv .venv
 .venv\Scripts\python -m pip install -e ".[dev]"
-$env:DJANGO_DEBUG = "1"; $env:FINOPS_RECOMMENDER_LOCATIONS = "<ZONE>,<REGION>"; $env:PYTHONPATH = "..\agent"
+$env:DJANGO_DEBUG = "1"; $env:PYTHONPATH = "..\agent"
 cd web
 ..\.venv\Scripts\python manage.py migrate
 ..\.venv\Scripts\python manage.py createsuperuser
 ..\.venv\Scripts\python manage.py runserver
 ```
 
-Needs `gcloud auth application-default login` as a user who may impersonate the read-only service account (tokenCreator), and Gemini access for chat. There is no demo mode: connect a real project on the Connection tab. Checks: `.venv\Scripts\ruff check .`, `ruff format --check .`, `mypy`, `pytest`.
+Needs `gcloud auth application-default login` as a user who may impersonate the read-only service account (tokenCreator), and Gemini access for chat. There is no demo mode: connect a real project on the Connection tab. A local `.env` is only for docker compose and the ADK dev UI; `FINOPS_RECOMMENDER_LOCATIONS` there must be real zones or left out. Checks: `.venv\Scripts\ruff check .`, `ruff format --check .`, `mypy`, `pytest`.
 
 ### 4.7 Create sample resources to see live data
 
-A new project has little to show. `terraform/envs/test_resources` creates a few small labelled resources (VM, unattached disk and IP, bucket, Cloud Run, BigQuery dataset) with its own state, and removes them again with `terraform destroy`. It costs a little, and the Metrics tab only shows them from the next UTC day. See its README for the commands and timings.
+A new project has little to show. `terraform/envs/test_resources` creates a few small labelled resources (VM, unattached disk and IP, bucket, Cloud Run, BigQuery dataset) with its own state, and removes them again with `terraform destroy`. It costs a little, and the Metrics tab only shows them from the next UTC day. See its README.
+
+**Recommendations show everything that answers.** The tab asks 13 recommenders (4 Compute and 9 others, see `CANDIDATES` in `agent/finops_agent/tools/recommender.py`) in parallel at the locations where your project has resources, shows only ACTIVE items (not dismissed, claimed or finished ones), and never fails because one recommender does not apply. Savings are Google's own 30-day projections; security or reliability advice has none. To include a recommender the read-only account may not read yet, the tab names the missing permission: run `.\scripts\find_recommender_roles.ps1 -ProjectId <PROJECT_ID> -Permission <name>[,<name>]` to get the narrowest read-only viewer role that contains it, then redeploy with `-RecommenderRoles roles/recommender.<name>Viewer` (or grant it at once with the `gcloud projects add-iam-policy-binding` command the script prints). Some permissions exist only in the generic `roles/recommender.viewer` (read-only recommendations for the whole project; Cloud Run and Cloud Storage soft delete are examples), so for "show me everything" that single role is the practical grant; narrower per-product viewers exist for others (for example `roles/recommender.bigqueryPartitionClusterViewer`). The tab also lists what the project contains, to help you choose (several allowed; `computeViewer` is always kept). `.\scripts\check_recommenders.ps1 -ProjectId <PROJECT_ID>` shows from your own account which recommenders answer and where. Adding a recommender to the app is one line in `CANDIDATES`.
 
 ## 5. Update to a new version
 
-Pull the new code and re-run the same deploy command from 3.2. It builds a new image tag and stage 2 rolls Cloud Run to it; stage 1 changes nothing. No billing data or Terraform-managed resource is lost.
+Pull the new code and re-run the **same** deploy command from 3.3 (including `-AllowPublicAccess`, `-Model` and the billing options: the inputs exist only for that run, so omitting one resets it to its default). It builds a new image tag and stage 2 rolls Cloud Run to it. No billing data or Terraform-managed resource is lost.
 
 ## 6. Rotate secrets or change a password
 
-- Django key: add a new version (`gcloud secrets versions add finops-helper-django-secret-key --data-file=<file>` with a file you delete afterwards), then redeploy so a new Cloud Run revision reads it. All sessions are signed out.
+- Django key: add a new version (`gcloud secrets versions add finops-helper-django-secret-key --data-file=<file>` with a file you delete afterwards), then redeploy so a new revision reads it. All sessions are signed out.
 - Admin password: change it in `/admin/` (Users > admin > Password). The secret only seeds the user when it is created, so rotating the secret alone does not change an existing user's password.
 
 ## 7. Add or remove other projects
 
-This setup analyses only the project it is deployed into. To analyse another project, apply `terraform/modules/customer_onboarding` there (see `terraform/envs/poc` and its README) and connect it on the Connection tab with that project's read-only service account.
+This setup analyses only the project it is deployed into. To analyse another project, apply `terraform/modules/customer_onboarding` there (see `terraform/envs/poc` and its README) and connect it on the Connection tab with that project's read-only service account and the billing export of the account that pays for it. The export holds costs only for projects linked to its billing account.
 
 ## 8. Remove everything
 
 ```powershell
+terraform -chdir=terraform/envs/single_project workspace select <PROJECT_ID>
 terraform -chdir=terraform/envs/single_project destroy
 ```
 
-The billing dataset is protected: Terraform will not delete it while it holds tables. Delete it in BigQuery yourself if you really want it gone, then run destroy again. Turn off the billing export in Cloud Console separately.
+Destroy needs the same variables the deploy used (project, region and so on); the quickest way is to set them as `TF_VAR_...` environment variables, or ask for a destroy option to be added to the script. The billing dataset is protected: Terraform will not delete it while it holds tables. Delete it in BigQuery yourself if you really want it gone, then run destroy again. Turn off the billing export in Cloud Console separately.
 
 ## 9. Cost
 
-Cloud Run scales to zero. Costs come from Artifact Registry storage, BigQuery queries (capped per query at 5 GiB by default), Vertex AI calls for chat, and Secret Manager. Dashboard tabs call no LLM.
+Cloud Run scales to zero. Costs come from Artifact Registry storage, BigQuery queries (capped per query at 5 GiB by default; the Detailed export is larger), Vertex AI calls for chat (a question costs at least two model calls), and Secret Manager. Dashboard tabs call no model.
 
 ## 10. Troubleshooting
 
-| Symptom                                                  | Likely cause and fix                                                                                                                                                                                                                                                                                                                                                                                                   |
-| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Script stops at preflight                                | Missing tool, `gcloud auth application-default login` not done, or the project is not visible to you                                                                                                                                                                                                                                                                                                                 |
-| Build fails 3 times                                      | New project: Cloud Build may need roles on its default build service account (VERIFY V27); also retry after a minute                                                                                                                                                                                                                                                                                                   |
-| Cloud Run revision fails to start                        | A secret has no enabled version; re-run the script (step 3 fills it)                                                                                                                                                                                                                                                                                                                                                   |
-| The direct URL answers 403 Forbidden (Google error page) | The deploy was made without `-AllowPublicAccess`, so the service is private; re-run with it (and with your usual options)                                                                                                                                                                                                                                                                                            |
-| "Too many failed sign-in attempts"                       | A username was locked for 5 minutes after 5 wrong passwords; wait, then use the right password. The lock is cleared by a successful sign-in                                                                                                                                                                                                                                                                            |
-| Browser says 403 at the proxy                            | Your account is not in `-InvokerMember`; re-run with it                                                                                                                                                                                                                                                                                                                                                              |
-| Login works but actions return 403                       | CSRF: use http://localhost:8080 exactly (not another port)                                                                                                                                                                                                                                                                                                                                                             |
-| Connect fails at "Impersonate"                           | Platform service account lacks tokenCreator on the read-only account; re-run stage 2                                                                                                                                                                                                                                                                                                                                   |
-| Connect fails at "Dry-run"                               | Wrong table name, no export data yet, or `dataViewer` missing on the dataset. Run `bq show --format=prettyjson <PROJECT>:<DATASET>` and look for the read-only account (role READER) in `access`; if it is missing, the dataset name given to the deploy differs from the one the export writes to: re-run with `-BillingExportDataset <real name> -UseExistingBillingDataset` and your other original options |
-| Overview empty                                           | The billing export has no data in that window yet                                                                                                                                                                                                                                                                                                                                                                      |
-| Metrics or Resources empty                               | No such resources, or Monitoring/Asset Inventory has not reported yet                                                                                                                                                                                                                                                                                                                                                  |
-| Chat says the AI model is not available (404 NOT_FOUND)  | The default Gemini model is retired or not enabled for this project or location. Run `.\scripts\check_model.ps1 -ProjectId <PROJECT_ID>` to list models that answer, then redeploy with `-Model <id>` (and `-VertexLocation <region>` if only a region works)                                                                                                                                                    |
-| 429                                                      | Per-user rate limit (chat 20/min, onboard 5/min, recommendations 10/min, dashboard 60/min)                                                                                                                                                                                                                                                                                                                             |
-| Logged out before 24 hours                               | The Django secret key or admin password secret changed, or the app was deployed before the fixed-salt bootstrap. Sign in once more                                                                                                                                                                                                                                                                                     |
-| Extra users or a manual connection vanished              | Instance restarted (SQLite resets, only the admin is recreated) or the 24-hour session ended                                                                                                                                                                                                                                                                                                                           |
+| Symptom | Likely cause and fix |
+| ------- | -------------------- |
+| The script stops saying `terraform.tfvars` (or `*.auto.tfvars`) would override your options | Terraform applies variable files over the options the script passes, so old values (project, dataset, model, the placeholder container image) would silently win and e.g. leave Cloud Run on Google's "hello" container. Rename the file (`Rename-Item terraform.tfvars terraform.tfvars.disabled`) and use the script options |
+| The script stops saying the Terraform identity is missing permissions, or Terraform fails with 403 "The caller does not have permission" on every project service | The account Terraform uses (application default credentials, shown as "Terraform identity (ADC)") is not allowed to manage the project, often because it differs from the project owner. Run `gcloud auth application-default login` as the owner, or have an owner grant that identity `roles/owner`, then re-run |
+| `terraform plan` refreshes resources named after ANOTHER project (`[id=<old-project>/...]`) | Old state from another project was being reused. Use the current script (separate workspace per project). Do not apply a plan that replaces or destroys another project's resources |
+| The script stops saying the billing export dataset does not exist, or Terraform fails with 404 "Not found: Dataset <project>:billing_export" | You told the deploy not to create the dataset (`-UseExistingBillingDataset` or `-BillingExportProject`) but no dataset with that name exists there. List datasets (`bq ls --project_id <PROJECT_ID>`) and re-run with the real name (`-BillingExportDataset`, plus `-BillingExportProject` if elsewhere), or drop the flag so an empty one is created. A partly finished deploy resumes safely |
+| `billing_export_table must be the FULL name` | Give `<project>.<dataset>.<table>`, not only the table name |
+| `-RecommenderLocations ... is not a list of GCP zones or regions` | Use comma-separated zones without spaces, or leave it out |
+| Build fails 3 times | New project: Cloud Build may need roles on its default build service account (VERIFY V27); retry after a minute |
+| Cloud Run revision fails to start | A secret has no enabled version; re-run the script (step 3 fills it) |
+| The direct URL answers 403 Forbidden (a Google error page) | Deployed without `-AllowPublicAccess`, so the service is private; re-run with it and your usual options |
+| Browser says 403 at the proxy | Your account is not in `-InvokerMember`; re-run with it |
+| The page is Google's "hello" demo, not the app | The deploy ran with the placeholder image (often a leftover `terraform.tfvars`); fix that and re-run |
+| "Too many failed sign-in attempts" | A username was locked for 5 minutes after 5 wrong passwords; wait, then use the right password |
+| Login works but actions return 403 | In the proxy: use http://localhost:8080 exactly. Otherwise the role lacks the permission (4.4) |
+| Connect fails at "Impersonate" | Platform service account lacks tokenCreator on the read-only account; re-run stage 2 |
+| Connect fails at "Dry-run" | Wrong table name, no export data yet, or `dataViewer` missing on the dataset. Run `bq show --format=prettyjson <PROJECT>:<DATASET>` and look for the read-only account (role READER) in `access`; if missing, the dataset name given to the deploy differs from the one the export writes to: re-run with the real `-BillingExportDataset` (and `-UseExistingBillingDataset` or `-BillingExportProject`) |
+| Cost answers or the Overview fail with a BigQuery error | The message now says which: `BIGQUERY_NOT_FOUND` (table or dataset name wrong, or the export has not created the table), `BIGQUERY_FORBIDDEN` (the read-only account needs `bigquery.dataViewer` on the export dataset and `bigquery.jobUser` on the project), `BYTE_CAP_EXCEEDED` (shorter date range, or deploy with `-MaxBytesBilledGiB <n>`), `PARTITION_MODE_MISMATCH` (deploy with `-PartitionMode usage_start_time`). Each includes the first line of Google's reason. The full audited error is in Cloud Logging: `gcloud logging read "resource.type=cloud_run_revision AND jsonPayload.status=error" --project <PROJECT_ID> --limit 5 --format="value(jsonPayload.tool,jsonPayload.error)"` |
+| The Recommendations tab lists recommenders as "Needs permission" | The read-only account lacks that recommender's viewer role. The message names the exact permission (for example `recommender.cloudsqlInstanceIdleRecommendations.list`); run `.\scripts\find_recommender_roles.ps1 -ProjectId <PROJECT_ID> -Permission <that permission>`; it prints the role, the `-RecommenderRoles` value and a `gcloud` grant command. Needs Owner or Project IAM Admin to grant |
+| Terraform fails with `context deadline exceeded` (often on `cloudresourcemanager.googleapis.com`) | A network timeout between your machine and Google, not a configuration problem. The script now warns up front when a Google API answers slowly or not at all, retries plan and auto-approved runs up to 3 times, and the provider waits up to 300 s per request. Just re-run; if it repeats, use `-Parallelism 3` and check VPN, proxy (`HTTPS_PROXY`) and firewall: `Test-NetConnection cloudresourcemanager.googleapis.com -Port 443` |
+| Overview empty | The billing export has no data in that window yet |
+| Metrics or Resources empty | No such resources, or Monitoring/Asset Inventory has not reported yet |
+| Chat says the AI model is not available (404 NOT_FOUND) | The default Gemini model is retired or not enabled for this project or location. Run `.\scripts\check_model.ps1 -ProjectId <PROJECT_ID>`, then redeploy with `-Model <id>` (and `-VertexLocation <region>` if only a region works) |
+| Chat says the model is rate limited (429) | Quota or burst limit on the model. Wait a minute, ask less often, request more quota in IAM & Admin > Quotas, or try another model |
+| 429 on a tab | Per-user rate limit (chat 20/min, onboard 5/min, recommendations 10/min, dashboard 60/min) |
+| Logged out before 24 hours | The Django secret key or admin password secret changed, or the app was deployed before the fixed-salt bootstrap. Sign in once more |
+| Extra users or a manual connection vanished | Instance restarted (SQLite resets, only the admin is recreated) or the 24-hour session ended |
 
 ## 11. Known limits
 
-- Not yet run end to end in a real project: see VERIFY V26 and V27, and the inventory/metrics items V23 to V25 in `docs/ASSUMPTIONS.md`.
-- Tuning variables such as `FINOPS_MAX_BYTES_BILLED`, the rate limits and `FINOPS_MODEL` exist in the app but are not exposed by the Terraform module; changing them needs a module edit.
-- Local Terraform state: keep `terraform/envs/single_project/terraform.tfstate`, or move it to a GCS backend.
+- Not yet run end to end in a real project: see the VERIFY items in `docs/ASSUMPTIONS.md` (V23 to V37 in particular).
+- The rate limits and the session length exist in the app but are not exposed by the Terraform module; changing them needs a module edit. The model and its location (`-Model`, `-VertexLocation`), the per-query byte cap (`-MaxBytesBilledGiB`) and the partition mode (`-PartitionMode`) are exposed.
+- **Terraform state is kept per project** in a local workspace named after the project (`terraform/envs/single_project/terraform.tfstate.d/<project>/`, gitignored). Keep it, or move to a GCS backend.
+- **Moving an older deployment into its project workspace.** If you deployed before per-project state and want to keep managing that project, copy its state in once (from the repo root; replace the ID), then check with `-PlanOnly` that nothing unexpected changes:
+  ```powershell
+  terraform -chdir=terraform/envs/single_project workspace new -state=terraform.tfstate <PROJECT_ID>
+  terraform -chdir=terraform/envs/single_project workspace select default
+  ```
+  Keep the default workspace's copy as a backup; the script never uses it.
+- The Detailed billing export is supported by the same queries but is larger and has not been tested against a real one.

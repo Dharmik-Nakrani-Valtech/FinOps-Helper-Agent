@@ -2,7 +2,7 @@ from datetime import date
 from unittest.mock import MagicMock
 
 import pytest
-from google.api_core.exceptions import BadRequest
+from google.api_core.exceptions import BadRequest, Forbidden, NotFound
 
 from finops_agent.tools import _runner, billing
 
@@ -116,7 +116,7 @@ def test_truncation_flag(bq):
 def test_bigquery_error_becomes_error_object(bq):
     bq.query.side_effect = BadRequest("query exceeded bytes billed limit")
     out = billing.get_cost_summary("2026-09-01", "2026-09-02", "service")
-    assert out["ok"] is False and out["error_code"] == "BIGQUERY_ERROR"
+    assert out["ok"] is False and out["error_code"] == "BYTE_CAP_EXCEEDED"
 
 
 def test_audit_log_masks_project_and_records_metrics(bq, caplog):
@@ -186,3 +186,74 @@ def test_audit_masks_project_values_but_keeps_group_by_readable(caplog):
     log_tool_call(tool="t", params={"project": "demo-sandbox-0001", "group_by": "service", "n": 5}, status="ok")
     assert "demo-sandbox-0001" not in caplog.text
     assert '"group_by": "service"' in caplog.text
+
+
+# ---- failed BigQuery calls are explained specifically, with Google's reason and project IDs masked
+
+
+def failing_summary(bq, exc):
+    bq.query.side_effect = exc
+    return billing.get_cost_summary("2026-09-01", "2026-09-02", "service")
+
+
+def test_missing_table_is_reported_as_not_found(bq):
+    out = failing_summary(bq, NotFound("Not found: Table demo-sandbox-0001:billing.tbl was not found in location EU"))
+    assert out["error_code"] == "BIGQUERY_NOT_FOUND"
+    assert "table name" in out["message"] and "was not found in location EU" in out["message"]
+
+
+def test_missing_permission_names_the_roles_to_grant(bq):
+    out = failing_summary(
+        bq, Forbidden("Access Denied: Table demo-sandbox-0001:billing.tbl: Permission bigquery.tables.getData denied")
+    )
+    assert out["error_code"] == "BIGQUERY_FORBIDDEN"
+    assert "bigquery.dataViewer" in out["message"] and "bigquery.jobUser" in out["message"]
+    assert "bigquery.tables.getData denied" in out["message"]
+
+
+def test_byte_cap_message_states_the_cap_and_how_to_raise_it(bq):
+    out = failing_summary(bq, BadRequest("Query exceeded limit for bytes billed: 123456. 99999999 or higher required."))
+    assert out["error_code"] == "BYTE_CAP_EXCEEDED"
+    assert "-MaxBytesBilledGiB" in out["message"] and "shorter date range" in out["message"]
+    assert "GiB" in out["message"]
+
+
+def test_wrong_partition_mode_is_recognised(bq):
+    out = failing_summary(bq, BadRequest("Unrecognized name: _PARTITIONTIME at [7:20]"))
+    assert out["error_code"] == "PARTITION_MODE_MISMATCH" and "-PartitionMode usage_start_time" in out["message"]
+
+
+def test_other_bigquery_errors_stay_generic_but_carry_googles_reason(bq):
+    out = failing_summary(bq, BadRequest("Syntax error: unexpected keyword"))
+    assert out["error_code"] == "BIGQUERY_ERROR" and "Syntax error: unexpected keyword" in out["message"]
+
+
+def test_only_the_first_line_of_the_reason_is_included_and_project_ids_are_masked(bq):
+    out = failing_summary(
+        bq, NotFound("Not found: Table demo-sandbox-0001:billing.tbl" + chr(10) + "stack: secret detail")
+    )
+    assert "demo-sandbox-0001" not in out["message"] and "stack: secret detail" not in out["message"]
+    assert "de***01:billing.tbl" in out["message"]
+
+
+def test_the_reason_is_capped(bq):
+    out = failing_summary(bq, BadRequest("x" * 2000))
+    assert len(out["message"]) < 900
+
+
+def test_audit_masks_the_colon_form_of_a_table_reference():
+    from finops_agent.audit import mask_text
+
+    assert mask_text("Not found: Table demo-sandbox-0001:billing.tbl") == "Not found: Table de***01:billing.tbl"
+    assert mask_text("demo-sandbox-0001.billing.tbl") == "de***01.billing.tbl"
+
+
+def test_permission_names_are_not_mistaken_for_project_ids():
+    from finops_agent.audit import mask_text
+
+    text = "Access Denied: Permission bigquery.tables.getData denied on compute.instances.list"
+    assert mask_text(text) == text
+    # a real table reference next to a permission name is still masked
+    assert mask_text("Permission bigquery.tables.getData denied on demo-sandbox-0001.billing.tbl") == (
+        "Permission bigquery.tables.getData denied on de***01.billing.tbl"
+    )

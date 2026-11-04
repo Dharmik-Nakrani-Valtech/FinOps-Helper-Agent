@@ -137,6 +137,7 @@ def test_default_connection_works_without_connecting(signed_in, monkeypatch):
     assert signed_in.get("/api/dashboard/spend").status_code == 200
     html = signed_in.get("/").content.decode()
     assert 'data-start="overview"' in html and "already connected to" in html and "demo-sandbox-0001" in html
+    assert "<code>billing.gcp_billing_export_v1_x</code>" in html  # the configured dataset.table is visible
 
 
 def test_default_connection_survives_signing_out_and_in_again(signed_in, monkeypatch):

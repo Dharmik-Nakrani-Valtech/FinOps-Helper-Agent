@@ -16,6 +16,11 @@ from ..models import ToolError
 
 _overrides: dict[str, Any] = {}
 
+# Recommender locations discovered from the asset inventory: key -> (monotonic time, locations).
+location_cache: dict[str, tuple[float, tuple[str, ...]]] = {}
+# Finished 'all recommendations' results: key -> (monotonic time, result dict).
+recs_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
 
 def set_client(kind: str, client: Any) -> None:
     """Inject a client for 'recommender', 'asset' or 'monitoring' (tests). Pass None to reset."""
@@ -23,6 +28,8 @@ def set_client(kind: str, client: Any) -> None:
         _overrides.pop(kind, None)
     else:
         _overrides[kind] = client
+    location_cache.clear()
+    recs_cache.clear()
     _real_recommender.cache_clear()
     _real_asset.cache_clear()
     _real_monitoring.cache_clear()

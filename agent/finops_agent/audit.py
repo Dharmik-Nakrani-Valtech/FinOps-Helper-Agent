@@ -10,7 +10,16 @@ from typing import Any
 from .config import PROJECT_ID_RE
 
 logger = logging.getLogger("finops.audit")
-_TABLE_PROJECT_RE = re.compile(r"\b[a-z][a-z0-9-]{4,28}[a-z0-9](?=\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+)")
+# Google service names look like project IDs inside permission names (bigquery.tables.getData); never mask those.
+_SERVICE_PREFIXES = (
+    "bigquery|compute|storage|iam|run|secretmanager|artifactregistry|cloudasset|monitoring|recommender|"
+    "aiplatform|serviceusage|resourcemanager|logging|cloudbuild|cloudkms|pubsub|container|sqladmin|google"
+)
+_TABLE_PROJECT_RE = re.compile(
+    # (?<!\.): a project ID is never the second or later part of a dotted name (google.cloudsql.instance.X)
+    rf"(?<!\.)\b(?!(?:{_SERVICE_PREFIXES})\.)[a-z][a-z0-9-]{{4,28}}[a-z0-9]"
+    r"(?=\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+|:[A-Za-z0-9_]+\.[A-Za-z0-9_]+)"
+)
 
 
 # Standard export tables are named gcp_billing_export_v1_<BILLING_ACCOUNT_ID>; the suffix is a billing ID.

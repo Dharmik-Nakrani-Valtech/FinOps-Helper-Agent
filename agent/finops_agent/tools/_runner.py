@@ -7,10 +7,10 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from google.api_core.exceptions import GoogleAPICallError
+from google.api_core.exceptions import Forbidden, GoogleAPICallError, NotFound
 from google.cloud import bigquery
 
-from ..audit import log_tool_call
+from ..audit import log_tool_call, mask_text
 from ..config import Settings
 from ..models import ToolError
 
@@ -32,6 +32,48 @@ def _real_client(project: str, sa_email: str) -> bigquery.Client:
 
     creds = get_impersonated_credentials(sa_email)
     return bigquery.Client(project=project, credentials=creds)
+
+
+def explain_bigquery_error(exc: GoogleAPICallError, settings: Settings) -> ToolError:
+    """A specific, safe explanation of a failed BigQuery call, so the user (and the model) can say what to fix.
+
+    Only the first line of Google's reason is included, with project IDs masked.
+    """
+    lines = str(getattr(exc, "message", "") or exc).strip().splitlines()
+    reason = mask_text(lines[0])[:240] if lines else type(exc).__name__
+    text = str(exc).lower()
+    cap_gib = settings.max_bytes_billed / 1024**3
+    if isinstance(exc, NotFound):
+        code, message = (
+            "BIGQUERY_NOT_FOUND",
+            "The billing export table or dataset was not found. Check the billing table name (Connection tab or "
+            "the deployment's configured table) and that the export has already created the table.",
+        )
+    elif isinstance(exc, Forbidden):
+        code, message = (
+            "BIGQUERY_FORBIDDEN",
+            "The read-only service account may not read the billing table. It needs bigquery.dataViewer on the export "
+            "dataset and bigquery.jobUser on the project; an administrator can grant them (the deploy does this for "
+            "the dataset it is told about).",
+        )
+    elif "bytes billed" in text:
+        code, message = (
+            "BYTE_CAP_EXCEEDED",
+            f"The query would scan more data than the safety cap of {cap_gib:g} GiB allows. Use a shorter date range, "
+            "or ask an administrator to raise the cap (deploy option -MaxBytesBilledGiB).",
+        )
+    elif "_partitiontime" in text or ("unrecognized name" in text and "partition" in text):
+        code, message = (
+            "PARTITION_MODE_MISMATCH",
+            "The billing table is not partitioned by ingestion time, which this deployment assumes. Ask an "
+            "administrator to deploy with -PartitionMode usage_start_time.",
+        )
+    else:
+        code, message = (
+            "BIGQUERY_ERROR",
+            "The BigQuery query failed. Try a shorter time range or check the billing table and permissions.",
+        )
+    return ToolError(error_code=code, message=f"{message} Google says: {reason}")
 
 
 def get_client(settings: Settings) -> Any:
@@ -88,11 +130,7 @@ def run_query(
     except GoogleAPICallError as exc:
         latency = (time.perf_counter() - start) * 1000
         log_tool_call(tool=tool, params=audit_params, status="error", latency_ms=latency, error=str(exc))
-        return ToolError(
-            error_code="BIGQUERY_ERROR",
-            message="The BigQuery query failed (permissions, missing table, or the byte cap was exceeded). "
-            "Try a shorter time range or check onboarding.",
-        )
+        return explain_bigquery_error(exc, settings)
     except Exception as exc:  # auth/impersonation failures etc.; never leak details to the model
         latency = (time.perf_counter() - start) * 1000
         log_tool_call(tool=tool, params=audit_params, status="error", latency_ms=latency, error=type(exc).__name__)

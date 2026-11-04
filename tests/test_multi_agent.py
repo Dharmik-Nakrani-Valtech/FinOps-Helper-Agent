@@ -125,6 +125,7 @@ def test_team_structure_covers_every_tool_exactly_once():
             "get_inventory",
             "find_resources",
             "get_resource_metrics",
+            "list_all_recommendations",
             "list_idle_resources",
             "list_recommendations",
         ]

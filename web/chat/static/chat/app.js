@@ -218,22 +218,65 @@ $("connect").addEventListener("click", async () => {
 /* ---------- recommendations (direct API call, no LLM) ---------- */
 const money = (v, cur) => (v == null ? "" : `${v.toFixed(2)} ${cur || ""}`.trim());
 
+const RECOMMENDER_STATUS = {
+  ok: "Checked",
+  no_permission: "Needs permission",
+  not_applicable: "Nothing to check here",
+  error: "Error",
+};
+
+function setLines(box, lines) {
+  box.replaceChildren();
+  lines.forEach((l) => box.append(el("div", null, l)));
+}
+
+// Which recommenders were asked, and what each one said: nothing is silently left out.
+function renderChecked(data) {
+  const box = $("recs-checked");
+  box.replaceChildren();
+  if (!data.recommenders || !data.recommenders.length) return;
+  const det = el("details", "chart-table");
+  const answered = data.recommenders.filter((r) => r.status === "ok").length;
+  det.append(el("summary", null, `What was checked (${answered} of ${data.recommenders.length} recommenders answered)`));
+  const t = el("table", "data-table");
+  const head = el("tr");
+  ["Recommender", "Status", "Where", "Active", "Detail"].forEach((h) => head.append(el("th", null, h)));
+  t.append(head);
+  data.recommenders.forEach((r) => {
+    const tr = el("tr");
+    tr.append(el("td", null, r.label));
+    tr.append(el("td", null, RECOMMENDER_STATUS[r.status] || r.status));
+    tr.append(el("td", null, (r.locations || []).join(", ")));
+    tr.append(el("td", "num", String(r.count)));
+    tr.append(el("td", null, r.detail || ""));
+    t.append(tr);
+  });
+  det.append(t);
+  box.append(det);
+}
+
 function renderRecs(data) {
   const box = $("recs-table");
   box.replaceChildren();
   $("recs-total").textContent = (data.total_estimated_monthly_savings || [])
     .map((t) => `${money(t.amount, t.currency)}/month`).join(" + ");
-  if (!data.recommendations.length) { $("recs-msg").textContent = "No recommendations returned."; return; }
+  renderChecked(data);
+  const notes = (data.notes || []).slice();
+  if (!data.recommendations.length) {
+    setLines($("recs-msg"), notes.length ? notes : ["No recommendations returned."]);
+    return;
+  }
   const table = document.createElement("table");
   const head = document.createElement("tr");
-  ["Type", "Resource", "Location", "Description", "Est. monthly savings", ""].forEach((h) => {
+  ["Recommender", "Resource", "Location", "Priority", "Recommendation", "Est. monthly savings", ""].forEach((h) => {
     const th = document.createElement("th"); th.textContent = h; head.append(th);
   });
   table.append(head);
   data.recommendations.forEach((r) => {
     const tr = document.createElement("tr");
     const resource = r.resource ? r.resource.split("/").pop() : "";
-    [r.recommender_type, resource, r.location, r.description].forEach((v) => {
+    const kind = r.recommender_label || r.recommender_type;
+    [kind, resource, r.location, r.priority, r.description].forEach((v) => {
       const td = document.createElement("td"); td.textContent = v || ""; tr.append(td);
     });
     const sav = document.createElement("td");
@@ -242,17 +285,17 @@ function renderRecs(data) {
     const act = document.createElement("td");
     const b = document.createElement("button");
     b.textContent = "Explain";
-    b.addEventListener("click", () => ask(`Explain this recommendation and its risks: ${r.description} (${resource}, ${r.location})`.slice(0, 1000)));
+    b.addEventListener("click", () => ask(`Explain this recommendation and its risks: ${r.description} (${kind}, ${resource}, ${r.location})`.slice(0, 1000)));
     if (TABS.includes("chat")) act.append(b);
     tr.append(act);
     table.append(tr);
   });
   box.append(table);
-  const notes = [];
-  if (data.unquantified_count) notes.push(`${data.unquantified_count} without a 30-day savings projection.`);
-  if (data.partial_errors.length) notes.push(`Unavailable: ${data.partial_errors.map((e) => `${e.recommender_type} (${e.error_code})`).join(", ")}.`);
-  notes.push(`Sources: ${data.sources.join("; ")}`);
-  $("recs-msg").textContent = notes.join(" ");
+  if (data.unquantified_count) notes.push(`${data.unquantified_count} without a 30-day savings projection (blank savings).`);
+  if (data.truncated) notes.push("More recommendations may exist than shown.");
+  if (data.partial_errors.length) notes.push(`Errors from: ${data.partial_errors.map((e) => e.recommender_type).join(", ")}.`);
+  notes.push(`Source: ${data.sources.join("; ")}`);
+  setLines($("recs-msg"), notes);
 }
 
 $("recs-load").addEventListener("click", async () => {
@@ -283,7 +326,7 @@ function showTab(name) {
   hideTip();
   if (name === "overview" && !loaded.overview) loadOverview();
   if (name === "recs" && !loaded.recs) { loaded.recs = true; $("recs-load").click(); }
-  if (name === "resources" && !loaded.resources) { loaded.resources = true; loadInventory(); loadResources(); }
+  if (name === "resources" && !loaded.resources) { loaded.resources = true; loadInventory().then(loadResources); }
   if (name === "metrics" && !loaded.metrics) { loaded.metrics = true; loadMetrics(); }
 }
 
@@ -551,15 +594,56 @@ $("res-type").addEventListener("change", loadResources);
 let inventory = null;
 const shortType = (t) => t.replace(".googleapis.com/", " / ");
 
+const INV_PAGE_SIZE = 25;
+let invPage = 0;
+
+// Asset types the one-type search below knows by key (all confirmed asset type strings).
+const TYPE_KEYS = {
+  "compute.googleapis.com/Instance": "compute_instance",
+  "compute.googleapis.com/Disk": "compute_disk",
+  "compute.googleapis.com/Address": "compute_address",
+  "storage.googleapis.com/Bucket": "storage_bucket",
+  "bigquery.googleapis.com/Dataset": "bigquery_dataset",
+  "sqladmin.googleapis.com/Instance": "cloudsql_instance",
+  "container.googleapis.com/Cluster": "gke_cluster",
+  "run.googleapis.com/Service": "cloud_run_service",
+  "cloudfunctions.googleapis.com/Function": "cloud_function",
+  "cloudfunctions.googleapis.com/CloudFunction": "cloud_function_v1",
+};
+
+function setInventoryType(assetType) {
+  $("inv-type").value = assetType;
+  invPage = 0;
+  syncActiveBar();
+  renderInventoryTable();
+}
+
+function syncActiveBar() {
+  const current = $("inv-type").value;
+  document.querySelectorAll("#inv-types .brow").forEach((row) => {
+    row.classList.toggle("active", current !== "" && row.dataset.type === current);
+  });
+}
+
 function renderInventoryTypes(inv) {
   const box = $("inv-types");
   box.replaceChildren();
+
+  // The type selector lists EVERY type with its count (the bars below show the biggest 12).
+  const select = $("inv-type");
+  const previous = select.value;
+  select.replaceChildren(new Option(`All types (${inv.total})`, ""));
+  inv.by_type.forEach((t) => select.append(new Option(`${shortType(t.asset_type)} (${t.count})`, t.asset_type)));
+  select.value = inv.by_type.some((t) => t.asset_type === previous) ? previous : "";
+
   if (!inv.by_type.length) return;
   const shown = inv.by_type.slice(0, 12);
   const max = Math.max(...shown.map((t) => t.count), 1);
   const bars = el("div", "bars");
+  bars.append(el("div", "hint", "Click a bar to show only that type."));
   shown.forEach((t) => {
     const row = el("div", "brow");
+    row.dataset.type = t.asset_type;
     row.append(el("div", "name", shortType(t.asset_type)));
     row.lastChild.title = t.asset_type;
     const track = el("div", "track");
@@ -568,38 +652,74 @@ function renderInventoryTypes(inv) {
     track.append(bar);
     row.append(track, el("div", "val", String(t.count)));
     attachTip(row, String(t.count), t.asset_type);
-    row.addEventListener("click", () => { $("inv-filter").value = t.asset_type; renderInventoryTable(); });
+    row.setAttribute("role", "button");
+    const choose = () => setInventoryType($("inv-type").value === t.asset_type ? "" : t.asset_type);
+    row.addEventListener("click", choose);
+    row.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(); } });
     bars.append(row);
   });
   box.append(bars);
   box.append(dataTable(["Asset type", "Count"], inv.by_type.map((t) => [t.asset_type, String(t.count)])));
+  syncActiveBar();
+}
+
+const labelPairs = (r) => Object.entries(r.labels || {}).map(([a, b]) => `${a}=${b}`);
+
+function inventoryRows() {
+  if (!inventory) return [];
+  const type = $("inv-type").value;
+  const q = $("inv-filter").value.trim().toLowerCase();
+  return inventory.resources.filter((r) =>
+    (!type || r.asset_type === type) &&
+    (!q || [r.display_name, r.name, r.asset_type, r.location, labelPairs(r).join(", ")].some((v) => (v || "").toLowerCase().includes(q))));
+}
+
+// Long names (image digests, key IDs) are cut with an ellipsis; the full resource name is in the tooltip.
+function clipCell(text, full) {
+  const td = el("td", "clip", text);
+  td.title = full || text;
+  return td;
+}
+
+function labelCell(r) {
+  const td = el("td", "labels");
+  const pairs = labelPairs(r);
+  pairs.slice(0, 3).forEach((p) => { const tag = el("span", "tag", p); tag.title = p; td.append(tag); });
+  if (pairs.length > 3) { const more = el("span", "tag more", `+${pairs.length - 3}`); more.title = pairs.join("\n"); td.append(more); }
+  return td;
 }
 
 function renderInventoryTable() {
-  const box = $("inv-table");
-  box.replaceChildren();
+  const box = $("inv-table"), pager = $("inv-pager");
+  box.replaceChildren(); pager.replaceChildren();
   if (!inventory) return;
-  const q = $("inv-filter").value.trim().toLowerCase();
-  const labelText = (r) => Object.entries(r.labels || {}).map(([a, b]) => `${a}=${b}`).join(", ");
-  const rows = inventory.resources.filter((r) =>
-    !q || [r.display_name, r.name, r.asset_type, r.location, labelText(r)].some((v) => (v || "").toLowerCase().includes(q)));
-  const LIMIT = 200;
+  const rows = inventoryRows();
+  if (!rows.length) { box.append(el("div", "hint", "No resources match the filter.")); return; }
+  const pages = Math.ceil(rows.length / INV_PAGE_SIZE);
+  invPage = Math.min(invPage, pages - 1);
+  const start = invPage * INV_PAGE_SIZE, end = Math.min(start + INV_PAGE_SIZE, rows.length);
+
   const t = el("table", "data-table");
   const head = el("tr");
   ["Name", "Type", "Location", "State", "Labels"].forEach((h) => head.append(el("th", null, h)));
   t.append(head);
-  rows.slice(0, LIMIT).forEach((r) => {
+  rows.slice(start, end).forEach((r) => {
     const tr = el("tr");
-    tr.append(el("td", null, r.display_name || r.name.split("/").pop()));
+    tr.append(clipCell(r.display_name || r.name.split("/").pop(), r.name));
     tr.append(el("td", null, shortType(r.asset_type)));
     tr.append(el("td", null, r.location));
     tr.append(el("td", null, r.state));
-    tr.append(el("td", null, labelText(r)));
+    tr.append(labelCell(r));
     t.append(tr);
   });
   box.append(t);
-  if (rows.length > LIMIT) box.append(el("div", "hint", `Showing the first ${LIMIT} of ${rows.length} matches; narrow the filter.`));
-  if (!rows.length) box.append(el("div", "hint", "No resources match the filter."));
+
+  const prev = el("button", null, "Previous"), next = el("button", null, "Next");
+  prev.disabled = invPage === 0;
+  next.disabled = invPage >= pages - 1;
+  prev.addEventListener("click", () => { invPage--; renderInventoryTable(); });
+  next.addEventListener("click", () => { invPage++; renderInventoryTable(); });
+  pager.append(prev, el("span", "hint", `${start + 1}–${end} of ${rows.length}  (page ${invPage + 1} of ${pages})`), next);
 }
 
 async function loadInventory() {
@@ -614,14 +734,20 @@ async function loadInventory() {
     return;
   }
   inventory = data;
+  invPage = 0;
   $("inv-count").textContent = `${data.total}${data.truncated ? "+" : ""}`;
   msg.textContent = `${data.data_source}${data.truncated ? "; more resources exist than shown, counts cover only the first " + data.total : ""}`;
   renderInventoryTypes(data);
   renderInventoryTable();
+  // Point the one-type search at the most common type it supports that this project actually has.
+  const known = data.by_type.find((t) => TYPE_KEYS[t.asset_type]);
+  if (known) $("res-type").value = TYPE_KEYS[known.asset_type];
 }
 
 $("inv-load").addEventListener("click", loadInventory);
-$("inv-filter").addEventListener("input", renderInventoryTable);
+$("inv-filter").addEventListener("input", () => { invPage = 0; renderInventoryTable(); });
+$("inv-type").addEventListener("change", () => { invPage = 0; syncActiveBar(); renderInventoryTable(); });
+$("inv-clear").addEventListener("click", () => { $("inv-filter").value = ""; setInventoryType(""); });
 
 /* ---------- metrics ---------- */
 function fmtBytes(v) {

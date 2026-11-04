@@ -68,7 +68,7 @@ variable "recommender_roles" {
   default     = ["roles/recommender.computeViewer"]
 
   validation {
-    condition     = alltrue([for r in var.recommender_roles : can(regex("^roles/recommender\\.[A-Za-z]*Viewer$", r))])
-    error_message = "Only roles/recommender.*Viewer roles are allowed (read-only)."
+    condition     = alltrue([for r in var.recommender_roles : can(regex("^roles/recommender\\.([A-Za-z]*Viewer|viewer)$", r))])
+    error_message = "Only read-only recommender viewers are allowed: roles/recommender.<name>Viewer or roles/recommender.viewer."
   }
 }

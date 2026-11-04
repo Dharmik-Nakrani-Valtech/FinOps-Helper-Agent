@@ -33,7 +33,7 @@ variable "create_billing_dataset" {
 }
 
 variable "billing_export_project_id" {
-  description = "Set only if the existing billing export dataset is in ANOTHER project (it is then not created here)."
+  description = "Project that holds the billing export dataset. Leave null (or set it to project_id) when the dataset is in the same project; set another project when the dataset already exists there (it is then only read, never created)."
   type        = string
   default     = null
 }
@@ -51,9 +51,58 @@ variable "readonly_sa_account_id" {
 }
 
 variable "billing_export_table" {
-  description = "Full billing export table <project>.<dataset>.<table> to pre-connect. Default: derived from billing_account_id when that is set; without either the app needs a manual Connect."
+  description = "Full billing export table <project>.<dataset>.<table> to pre-connect (not just the table name). Default: derived from billing_account_id when that is set; without either the app needs a manual Connect."
   type        = string
   default     = null
+
+  validation {
+    condition     = var.billing_export_table == null || can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]\\.[A-Za-z0-9_]{1,100}\\.[A-Za-z0-9_]{1,100}$", var.billing_export_table))
+    error_message = "billing_export_table must be the FULL name <project>.<dataset>.<table>, for example my-project.my_dataset.gcp_billing_export_v1_XXXXXX_XXXXXX_XXXXXX."
+  }
+}
+
+variable "billing_export_kind" {
+  description = "Which Cloud Billing export the table is: standard (gcp_billing_export_v1_*) or detailed (gcp_billing_export_resource_v1_*, one row per resource). Only used to derive the expected table name from billing_account_id."
+  type        = string
+  default     = "standard"
+
+  validation {
+    condition     = contains(["standard", "detailed"], var.billing_export_kind)
+    error_message = "billing_export_kind must be standard or detailed."
+  }
+}
+
+variable "max_bytes_billed_gib" {
+  description = "Per-query BigQuery byte cap in GiB. null keeps the app default (5 GiB). Raise it for a large (for example Detailed) billing export; each query is billed by bytes scanned."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.max_bytes_billed_gib == null || (var.max_bytes_billed_gib >= 1 && var.max_bytes_billed_gib <= 1024)
+    error_message = "max_bytes_billed_gib must be between 1 and 1024."
+  }
+}
+
+variable "partition_mode" {
+  description = "ingestion (default: the table is partitioned by load time) or usage_start_time (partitioned by that column). Empty keeps the default."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = contains(["", "ingestion", "usage_start_time"], var.partition_mode)
+    error_message = "partition_mode must be empty, ingestion or usage_start_time."
+  }
+}
+
+variable "recommender_roles" {
+  description = "Recommender viewer roles for the read-only account, for example roles/recommender.cloudsqlViewer. The Recommendations tab names the exact permission it lacks for each recommender; scripts/find_recommender_roles.ps1 finds the role that contains it. roles/recommender.viewer (read-only, every recommender) is the simplest. Always include roles/recommender.computeViewer."
+  type        = set(string)
+  default     = ["roles/recommender.computeViewer"]
+
+  validation {
+    condition     = alltrue([for r in var.recommender_roles : can(regex("^roles/recommender\\.([A-Za-z]*Viewer|viewer)$", r))])
+    error_message = "Only read-only recommender viewers are allowed: roles/recommender.<name>Viewer or roles/recommender.viewer."
+  }
 }
 
 variable "model" {
@@ -69,9 +118,14 @@ variable "vertex_ai_location" {
 }
 
 variable "recommender_locations" {
-  description = "Comma-separated zones/regions to query for recommendations, for example <ZONE>,<REGION>. Empty disables them."
+  description = "Optional, comma-separated zones (for example europe-west1-b,europe-west1-c) to query for recommendations; regions for the IP recommender are derived. Empty = discovered from the project's VMs, disks and addresses."
   type        = string
   default     = ""
+
+  validation {
+    condition     = var.recommender_locations == "" || can(regex("^[a-z]+-[a-z]+[0-9](-[a-z])?(,[a-z]+-[a-z]+[0-9](-[a-z])?)*$", var.recommender_locations))
+    error_message = "recommender_locations must be comma-separated GCP zones or regions such as europe-west1-b,europe-west1-c (no spaces), or empty."
+  }
 }
 
 variable "allow_public_access" {

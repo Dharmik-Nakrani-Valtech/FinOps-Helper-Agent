@@ -1,0 +1,65 @@
+
+# ============================================================
+# GCP PROJECT CONFIGURATION
+# ============================================================
+
+project_id = "uk-freshfields-gcp-dev"
+region     = "europe-west1"
+
+# ============================================================
+# BIGQUERY BILLING EXPORT
+# ============================================================
+
+billing_export_dataset_id = "billing_export"
+billing_export_location   = "EU"
+create_billing_dataset    = true
+
+# Add your billing account ID if available.
+# Format: XXXXXX-XXXXXX-XXXXXX
+billing_account_id = "014712-C5083E-4ADA74"
+
+# Leave null when the billing export dataset
+# will be created in the target project.
+billing_export_project_id = "uk-freshfields-gcp-dev"
+
+# Leave null to configure the export table manually later.
+billing_export_table = "gcp_billing_export_resource_v1_014712_C5083E_4ADA74"
+
+# ============================================================
+# READ-ONLY SERVICE ACCOUNT
+# ============================================================
+
+readonly_sa_account_id = "finops-helper-ro"
+
+# ============================================================
+# VERTEX AI / GEMINI
+# ============================================================
+
+model              = ""
+vertex_ai_location = "global"
+
+# Leave empty to disable recommender queries initially.
+recommender_locations = ""
+
+# ============================================================
+# CLOUD RUN ACCESS
+# ============================================================
+
+# Keep private by default.
+allow_public_access = true
+
+# Add authorized users if required.
+# Example: ["user:dharmik.nakrani@valtech.com"]
+invoker_members = []
+
+# ============================================================
+# CONTAINER IMAGE
+# ============================================================
+
+platform_image = "us-docker.pkg.dev/cloudrun/container/hello"
+
+# ============================================================
+# APPLICATION ADMIN
+# ============================================================
+
+django_superuser_username = "admin"

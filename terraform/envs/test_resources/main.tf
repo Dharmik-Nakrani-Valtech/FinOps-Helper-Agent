@@ -15,7 +15,9 @@ terraform {
 provider "google" {
   project = var.project_id
   region  = var.region
-  zone    = var.zone
+  # Slow networks (VPN, proxy, corporate firewall) can exceed the 120 s default per HTTP request.
+  request_timeout = "300s"
+  zone            = var.zone
 }
 
 locals {

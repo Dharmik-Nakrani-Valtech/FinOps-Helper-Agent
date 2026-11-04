@@ -11,7 +11,7 @@ from .prompts import (
 from .tools.assets import find_resources, get_inventory
 from .tools.billing import get_cost_summary, get_cost_trend, get_top_cost_drivers
 from .tools.metrics import get_resource_metrics
-from .tools.recommender import list_idle_resources, list_recommendations
+from .tools.recommender import list_all_recommendations, list_idle_resources, list_recommendations
 
 ROOT_NAME = "finops_helper"
 SPECIALISTS = ("cost_analyst", "resource_analyst", "optimization_advisor")
@@ -41,7 +41,7 @@ def build_root_agent(model: str | BaseLlm) -> Agent:
         description="Savings opportunities: idle VMs, disks and IPs, rightsizing and other recommendations, with the "
         "Recommender API's own savings estimates.",
         instruction=OPTIMIZATION_INSTRUCTION,
-        tools=[list_idle_resources, list_recommendations],
+        tools=[list_all_recommendations, list_idle_resources, list_recommendations],
     )
     return Agent(
         name=ROOT_NAME,

@@ -98,9 +98,14 @@ variable "default_connection" {
 }
 
 variable "recommender_locations" {
-  description = "Comma-separated zones/regions to query for recommendations (FINOPS_RECOMMENDER_LOCATIONS)."
+  description = "Optional, comma-separated zones (for example europe-west1-b,europe-west1-c) to query for recommendations; regions for the IP recommender are derived. Empty = discovered from the project's VMs, disks and addresses."
   type        = string
   default     = ""
+
+  validation {
+    condition     = var.recommender_locations == "" || can(regex("^[a-z]+-[a-z]+[0-9](-[a-z])?(,[a-z]+-[a-z]+[0-9](-[a-z])?)*$", var.recommender_locations))
+    error_message = "recommender_locations must be comma-separated GCP zones or regions such as europe-west1-b,europe-west1-c (no spaces), or empty."
+  }
 }
 
 variable "django_superuser_username" {
@@ -111,6 +116,28 @@ variable "django_superuser_username" {
   validation {
     condition     = can(regex("^[A-Za-z0-9_.-]{3,30}$", var.django_superuser_username))
     error_message = "django_superuser_username must be 3-30 chars: letters, digits, _ . -"
+  }
+}
+
+variable "max_bytes_billed" {
+  description = "Per-query BigQuery byte cap in bytes (FINOPS_MAX_BYTES_BILLED). 0 keeps the app default of 5 GiB. Raise it for a large (for example Detailed) billing export; each query is billed by bytes scanned."
+  type        = number
+  default     = 0
+
+  validation {
+    condition     = var.max_bytes_billed == 0 || var.max_bytes_billed >= 1073741824
+    error_message = "max_bytes_billed must be 0 (default) or at least 1 GiB (1073741824)."
+  }
+}
+
+variable "partition_mode" {
+  description = "How the billing table is partitioned (FINOPS_PARTITION_MODE): ingestion (default, _PARTITIONTIME) or usage_start_time (partitioned by that column). Empty keeps the app default."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = contains(["", "ingestion", "usage_start_time"], var.partition_mode)
+    error_message = "partition_mode must be empty, ingestion or usage_start_time."
   }
 }
 

@@ -29,14 +29,14 @@ Environment variables (placeholders; never commit real values):
 | `FINOPS_BILLING_TABLE` | `<project>.<dataset>.<table>` of the standard usage cost export |
 | `FINOPS_MAX_BYTES_BILLED` | per-query cap, default 5 GiB |
 | `FINOPS_MODEL` | Gemini model id |
-| `FINOPS_RECOMMENDER_LOCATIONS` | Comma-separated zones/regions to query for recommendations, e.g. `<ZONE>,<REGION>` (required for recommendations) |
+| `FINOPS_RECOMMENDER_LOCATIONS` | Optional. Comma-separated zones to query for recommendations, e.g. `europe-west1-b,europe-west1-c` (no spaces; IP regions are derived). Empty = discovered from the project's VMs, disks and addresses |
 
 Locally, run `gcloud auth application-default login` as a user granted tokenCreator on the read-only SA. No key files.
 
 ### Run the web app locally
 
 ```powershell
-$env:DJANGO_DEBUG = "1"; $env:FINOPS_RECOMMENDER_LOCATIONS = "<ZONE>,<REGION>"
+$env:DJANGO_DEBUG = "1"
 cd web
 ..\.venv\Scripts\python manage.py migrate
 ..\.venv\Scripts\python manage.py createsuperuser   # local user for the login page
@@ -61,7 +61,7 @@ One script deploys everything into a single GCP project: `scripts/deploy.ps1` (d
 
 ## Demo script (sandbox project)
 1. Follow `terraform/modules/customer_onboarding/README.md`: enable billing export to a sandbox dataset, apply the module, note the read-only SA email.
-2. Set `FINOPS_RECOMMENDER_LOCATIONS`; run the web app (above) and sign in.
+2. Run the web app (above) and sign in. Recommender locations are discovered from your resources unless you set `FINOPS_RECOMMENDER_LOCATIONS`.
 3. In the **Connection** tab enter the project ID, read-only SA email and export table, then **Connect and test** (or `POST /api/onboard`): expect "Impersonation and dry-run query succeeded".
 4. Ask each question and check that the answer ends with a Source (data source + time range):
    - "Top 5 cost drivers last month?"

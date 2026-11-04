@@ -14,6 +14,12 @@ locals {
 locals {
   model_env = var.model == "" ? {} : { FINOPS_MODEL = var.model }
 
+  # Optional BigQuery tuning; unset keeps the app defaults.
+  tuning_env = merge(
+    var.max_bytes_billed == 0 ? {} : { FINOPS_MAX_BYTES_BILLED = tostring(var.max_bytes_billed) },
+    var.partition_mode == "" ? {} : { FINOPS_PARTITION_MODE = var.partition_mode },
+  )
+
   # Only set when all three parts are provided; the app ignores a partial default.
   default_connection_env = (
     var.default_connection.project_id != "" && var.default_connection.sa_email != "" && var.default_connection.billing_table != ""
@@ -138,7 +144,7 @@ resource "google_cloud_run_v2_service" "app" {
       }
 
       dynamic "env" {
-        for_each = merge(local.default_connection_env, local.model_env)
+        for_each = merge(local.default_connection_env, local.model_env, local.tuning_env)
 
         content {
           name  = env.key
