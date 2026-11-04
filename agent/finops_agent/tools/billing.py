@@ -44,6 +44,7 @@ def _source(settings: Settings) -> str:
 
 
 def _group_setup(group_by: str, label_key: str) -> tuple[str, list[bigquery.ScalarQueryParameter]] | ToolError:
+    """Validate group_by and label_key; returns the fixed SQL expression and any extra query parameters."""
     if group_by not in _GROUP_EXPRS:
         return ToolError(error_code="INVALID_PARAM", message=f"group_by must be one of {sorted(_GROUP_EXPRS)}")
     extra: list[bigquery.ScalarQueryParameter] = []
@@ -58,6 +59,7 @@ def _group_setup(group_by: str, label_key: str) -> tuple[str, list[bigquery.Scal
 
 
 def _summarize(tool: str, start: date, end_excl: date, group_by: str, label_key: str, limit: int) -> dict[str, Any]:
+    """Run the cost summary query for a date range and shape the rows into a result."""
     settings = load_settings()
     setup = _group_setup(group_by, label_key)
     if isinstance(setup, ToolError):

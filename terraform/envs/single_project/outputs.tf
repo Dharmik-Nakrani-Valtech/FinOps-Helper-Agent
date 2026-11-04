@@ -1,5 +1,5 @@
 output "service_url" {
-  description = "Cloud Run URL (private; open it with the proxy command)."
+  description = "Cloud Run URL. Open it directly when public_access is true; otherwise use proxy_command."
   value       = module.platform.service_url
 }
 

@@ -1,3 +1,5 @@
+"""Request validation for the JSON endpoints."""
+
 from rest_framework import serializers
 
 from finops_agent.config import PROJECT_ID_RE, SA_EMAIL_RE, TABLE_RE

@@ -1,3 +1,5 @@
+"""Page and JSON endpoints: connect a project, chat, recommendations and the dashboard data."""
+
 import logging
 import os
 import uuid
@@ -73,18 +75,26 @@ CanConnect = requires("chat.connect_project")
 
 
 class OnboardThrottle(UserRateThrottle):
+    """Rate limit for connecting a project."""
+
     scope = "onboard"
 
 
 class ChatThrottle(UserRateThrottle):
+    """Rate limit for chat messages."""
+
     scope = "chat"
 
 
 class RecommendationsThrottle(UserRateThrottle):
+    """Rate limit for the recommendations list."""
+
     scope = "recommendations"
 
 
 class DashboardThrottle(UserRateThrottle):
+    """Rate limit for dashboard data."""
+
     scope = "dashboard"
 
 
@@ -107,6 +117,7 @@ def _default_connection() -> Settings | None:
 
 @login_required
 def chat_page(request: HttpRequest) -> HttpResponse:
+    """The single page: dashboard tabs, chat and connection form."""
     default = _default_connection()
     onboarded = "customer" in request.session or default is not None
     user = request.user
@@ -144,6 +155,8 @@ def _session_settings(request: Request) -> Settings | None:
 
 
 class OnboardView(APIView):
+    """Check the connection to a project and keep it in the user's session."""
+
     permission_classes = [CanConnect]
     throttle_classes = [OnboardThrottle]
 
@@ -167,6 +180,8 @@ class OnboardView(APIView):
 
 
 class ChatView(APIView):
+    """Send a chat message to the agent team."""
+
     permission_classes = [CanChat]
     throttle_classes = [ChatThrottle]
 
@@ -302,6 +317,8 @@ class _DashboardView(APIView):
 
 
 class SpendView(_DashboardView):
+    """Spend grouped by service, project, SKU or label."""
+
     query_serializer = SpendQuerySerializer
 
     def fetch(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -320,6 +337,8 @@ class SpendView(_DashboardView):
 
 
 class TrendView(_DashboardView):
+    """Spend change against the previous period."""
+
     query_serializer = TrendQuerySerializer
 
     def fetch(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -338,6 +357,8 @@ class TrendView(_DashboardView):
 
 
 class ResourcesView(_DashboardView):
+    """Resources of one type, with labels."""
+
     query_serializer = ResourcesQuerySerializer
 
     def fetch(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -350,6 +371,8 @@ class ResourcesView(_DashboardView):
 
 
 class InventoryView(_DashboardView):
+    """Every resource in the project, counted by type."""
+
     query_serializer = InventoryQuerySerializer
 
     def fetch(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -357,6 +380,8 @@ class InventoryView(_DashboardView):
 
 
 class MetricsView(_DashboardView):
+    """Utilisation metrics for VMs, Cloud SQL and buckets."""
+
     query_serializer = MetricsQuerySerializer
 
     def fetch(self, params: dict[str, Any]) -> dict[str, Any]:

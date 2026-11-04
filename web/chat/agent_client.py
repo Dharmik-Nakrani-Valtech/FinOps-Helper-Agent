@@ -46,12 +46,15 @@ _runner = Runner(agent=root_agent, app_name=APP_NAME, session_service=_session_s
 
 @dataclass
 class Answer:
+    """A chat reply with the data sources it used and which specialist wrote it."""
+
     text: str
     sources: list[dict[str, Any]] = field(default_factory=list)
     agent: str | None = None  # specialist that wrote the answer; None when the coordinator answered
 
 
 def _source_from_response(response: dict[str, Any]) -> dict[str, Any] | None:
+    """Pull the data source and time range out of a successful tool response."""
     if not isinstance(response, dict) or not response.get("ok") or "data_source" not in response:
         return None
     source: dict[str, Any] = {"data_source": response["data_source"]}
@@ -62,6 +65,7 @@ def _source_from_response(response: dict[str, Any]) -> dict[str, Any] | None:
 
 
 async def _ask(settings: Settings, user_id: str, session_id: str, message: str) -> Answer:
+    """Send one message to the agent team and collect the final text and its sources."""
     if await _session_service.get_session(app_name=APP_NAME, user_id=user_id, session_id=session_id) is None:
         await _session_service.create_session(app_name=APP_NAME, user_id=user_id, session_id=session_id)
     content = types.Content(role="user", parts=[types.Part(text=message)])
@@ -84,4 +88,5 @@ async def _ask(settings: Settings, user_id: str, session_id: str, message: str) 
 
 
 def ask(settings: Settings, user_id: str, session_id: str, message: str) -> Answer:
+    """Blocking wrapper around _ask for use from Django views."""
     return asyncio.run(_ask(settings, user_id, session_id, message))

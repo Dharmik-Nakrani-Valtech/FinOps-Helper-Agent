@@ -26,6 +26,8 @@ def _key(username: str) -> str:
 
 
 class LockoutLoginView(LoginView):
+    """Login that locks an account for a while after repeated failed attempts."""
+
     def _username(self, request: HttpRequest) -> str:
         return request.POST.get("username", "")[:150]
 

@@ -22,6 +22,8 @@ def deterministic_salt(username: str) -> str:
 
 
 class Command(BaseCommand):
+    """Create or update the first administrator account."""
+
     help = "Create or update the first superuser from DJANGO_SUPERUSER_USERNAME / _PASSWORD (idempotent)."
 
     def handle(self, *args: object, **options: object) -> None:

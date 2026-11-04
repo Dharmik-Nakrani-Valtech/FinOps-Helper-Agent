@@ -138,6 +138,7 @@ def _discover_locations(settings: Settings, project: str) -> tuple[str, ...] | T
 
 
 def _fetch(settings: Settings, recommender_type: str, project: str) -> list[Recommendation] | ToolError:
+    """List the active recommendations of one recommender type for a project."""
     client = get_recommender_client(settings)
     rec_id = RECOMMENDER_IDS[recommender_type]
     out: list[Recommendation] = []
@@ -162,6 +163,7 @@ def _fetch(settings: Settings, recommender_type: str, project: str) -> list[Reco
 
 
 def _validate(recommender_type: str, project: str, settings: Settings) -> tuple[str, Settings, ToolError | None]:
+    """Check the recommender type and project ID; returns the project, settings and an error if invalid."""
     project = project or settings.customer_project_id
     if recommender_type not in RECOMMENDER_IDS:
         return (
@@ -276,6 +278,8 @@ LOCATION_SHAPE_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 @dataclasses.dataclass(frozen=True)
 class Candidate:
+    """One recommender to ask about, with its Google ID and display name."""
+
     recommender_id: str
     label: str
     key: str | None = None  # set for the four Compute recommenders, whose location kind is known
@@ -345,6 +349,8 @@ def _candidate_locations(cand: Candidate, pool: tuple[str, ...], compute_pool: t
 
 @dataclasses.dataclass
 class _Probe:
+    """The outcome of asking one recommender at one location."""
+
     cand: Candidate
     location: str
     status: str  # ok | no_permission | not_applicable | error
@@ -388,6 +394,7 @@ def _probe(client: Any, project: str, cand: Candidate, location: str) -> _Probe:
 
 
 def _status_for(cand: Candidate, probes: list[_Probe], active: int) -> RecommenderStatus:
+    """Combine a recommender's probes into one status line: ok, no permission, not applicable or error."""
     ok = [p for p in probes if p.status == "ok"]
     denied = [p for p in probes if p.status == "no_permission"]
     errors = [p for p in probes if p.status == "error"]

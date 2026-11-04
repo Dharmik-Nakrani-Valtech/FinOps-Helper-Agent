@@ -77,12 +77,14 @@ def explain_bigquery_error(exc: GoogleAPICallError, settings: Settings) -> ToolE
 
 
 def get_client(settings: Settings) -> Any:
+    """BigQuery client for this project's read-only account (a test client when one is set)."""
     if _client_override is not None:
         return _client_override
     return _real_client(settings.customer_project_id, settings.customer_sa_email)
 
 
 def load_template(name: str) -> str:
+    """Read a fixed SQL template by name."""
     return (SQL_DIR / f"{name}.sql").read_text(encoding="utf-8")
 
 
@@ -116,6 +118,7 @@ def run_query(
     params: list[bigquery.ScalarQueryParameter],
     audit_params: dict[str, Any],
 ) -> tuple[list[Any], int] | ToolError:
+    """Run a parameterised query with the byte cap; returns the rows and bytes billed, or a ToolError."""
     start = time.perf_counter()
     try:
         client = get_client(settings)

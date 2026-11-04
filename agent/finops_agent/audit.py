@@ -27,6 +27,7 @@ _BILLING_TABLE_RE = re.compile(r"(gcp_billing_export_(?:resource_)?v\d_)[A-Za-z0
 
 
 def mask_project_id(value: str) -> str:
+    """Keep the first and last two characters so log lines stay traceable without naming the project."""
     if len(value) <= 4:
         return "***"
     return f"{value[:2]}***{value[-2:]}"
@@ -43,6 +44,7 @@ _PROJECT_KEYS = {"project", "project_id"}
 
 
 def mask_value(value: Any) -> Any:
+    """Mask a value that may be a whole project ID or text that contains table references."""
     if isinstance(value, str):
         if PROJECT_ID_RE.match(value):
             return mask_project_id(value)
@@ -60,6 +62,7 @@ def log_tool_call(
     latency_ms: float = 0.0,
     error: str | None = None,
 ) -> None:
+    """Write one JSON audit line per tool call, with project IDs masked."""
     record: dict[str, Any] = {
         "tool": tool,
         "params": {

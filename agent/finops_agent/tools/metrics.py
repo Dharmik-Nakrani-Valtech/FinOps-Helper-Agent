@@ -20,6 +20,8 @@ PAGE_SIZE = 500
 
 @dataclass(frozen=True)
 class MetricSpec:
+    """One supported metric: its Cloud Monitoring type, unit and a plain description."""
+
     metric_type: str  # fixed constant; never built from user input
     unit: str  # "fraction" (0.0 to 1.0, can exceed 1.0) or "bytes"
     description: str

@@ -60,18 +60,21 @@ def _real_monitoring(project: str, sa_email: str) -> Any:
 
 
 def get_recommender_client(settings: Settings) -> Any:
+    """Recommender client for this project's read-only account (a test client when one is set)."""
     if "recommender" in _overrides:
         return _overrides["recommender"]
     return _real_recommender(settings.customer_project_id, settings.customer_sa_email)
 
 
 def get_asset_client(settings: Settings) -> Any:
+    """Cloud Asset Inventory client for this project's read-only account (a test client when one is set)."""
     if "asset" in _overrides:
         return _overrides["asset"]
     return _real_asset(settings.customer_project_id, settings.customer_sa_email)
 
 
 def get_monitoring_client(settings: Settings) -> Any:
+    """Cloud Monitoring client for this project's read-only account (a test client when one is set)."""
     if "monitoring" in _overrides:
         return _overrides["monitoring"]
     return _real_monitoring(settings.customer_project_id, settings.customer_sa_email)

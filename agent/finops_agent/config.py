@@ -21,6 +21,8 @@ DEFAULT_MODEL = "gemini-3.5-flash"  # unverified default (VERIFY V15)
 
 @dataclass(frozen=True)
 class Settings:
+    """Everything one connected project needs: identity, billing table, limits and recommender locations."""
+
     customer_project_id: str
     customer_sa_email: str
     billing_table: str
@@ -79,6 +81,7 @@ def model_name() -> str:
 
 
 def load_settings() -> Settings:
+    """Settings for the current request, or from the environment when none were set for it."""
     override = _override.get()
     if override is not None:
         return override

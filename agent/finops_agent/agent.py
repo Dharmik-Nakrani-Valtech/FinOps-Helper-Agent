@@ -1,3 +1,5 @@
+"""The FinOps agent team: a coordinator and three specialists, each with its own tools."""
+
 from google.adk.agents import Agent
 from google.adk.models import BaseLlm
 
