@@ -1,22 +1,23 @@
 :root {
-  --bg: #f5f6f8; --card: #fff; --ink: #1d2433; --muted: #5d6677; --line: #dfe3ea;
-  --brand: #1a56db; --brand-ink: #fff; --ok: #137333; --ok-bg: #e6f4ea; --err: #b3261e; --err-bg: #fce8e6;
-  --warn-bg: #fff4e0; --warn: #8a5a00; --user-bg: #e8f0fe;
-  --bar: #2a78d6; --up: #e34948; --down: #2a78d6; --axis: #c3c2b7; --track: #eef1f6;
+  --bg: #f1f5f9; --card: #fff; --ink: #14213d; --muted: #5b6b80; --line: #dbe3ec;
+  --brand: #138a5b; --brand-ink: #fff; --accent: #f5b700; --navy: #0a1f44;
+  --ok: #0f7a50; --ok-bg: #e3f4ec; --err: #b3261e; --err-bg: #fce8e6;
+  --warn-bg: #fff6dd; --warn: #7a5a00; --user-bg: #e6eefb;
+  --bar: #138a5b; --up: #d64545; --down: #138a5b; --axis: #c3ccd8; --track: #e8eef4;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #12151c; --card: #1b2029; --ink: #e8ebf1; --muted: #98a2b3; --line: #2c3340;
-    --brand: #6ea0ff; --brand-ink: #0b1220; --ok: #7fd49a; --ok-bg: #16301f; --err: #ff8b82; --err-bg: #3a1a18;
-    --warn-bg: #3a2c10; --warn: #f2c16b; --user-bg: #1f2a44;
-    --bar: #3987e5; --up: #e66767; --down: #3987e5; --axis: #383835; --track: #232a36;
+    --bg: #0b1426; --card: #12203a; --ink: #e6edf7; --muted: #93a4bd; --line: #24365a;
+    --brand: #34c38f; --brand-ink: #06241a; --ok: #6fdba9; --ok-bg: #123324; --err: #ff8b82; --err-bg: #3a1a18;
+    --warn-bg: #3a2e10; --warn: #f5c451; --user-bg: #1a2b4d;
+    --bar: #34c38f; --up: #ef6b6b; --down: #34c38f; --axis: #2c3d5f; --track: #1a2a48;
   }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
-header.top { display: flex; align-items: center; justify-content: space-between; padding: .75rem 1.25rem; background: var(--card); border-bottom: 1px solid var(--line); }
-header.top h1 { font-size: 1.1rem; margin: 0; }
-header.top .who { color: var(--muted); font-size: .85rem; margin-right: .75rem; }
+header.top { display: flex; align-items: center; justify-content: space-between; padding: .7rem 1.25rem; background: var(--navy); color: #fff; }
+header.top h1 { font-size: 1.15rem; margin: 0; font-family: Cambria, Georgia, serif; letter-spacing: .01em; }
+header.top .who { color: #bfe8d4; font-size: .85rem; margin-right: .75rem; }
 main { max-width: 72rem; margin: 1rem auto; padding: 0 1rem; display: grid; gap: 1rem; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: .6rem; padding: 1rem; }
 .card h2 { font-size: .95rem; margin: 0 0 .6rem; display: flex; align-items: center; gap: .5rem; }
@@ -143,3 +144,23 @@ main > *, section[role=tabpanel] > *, .card { min-width: 0; }
 .pager .hint { margin: 0; }
 #inv-types .brow.active { background: var(--bg); outline: 2px solid var(--brand); outline-offset: -2px; }
 @media (max-width: 40rem) { .data-table td.clip { max-width: 11rem; } .filters > div, .filters input, .filters select { flex: 1 1 100%; width: 100%; } }
+
+/* ---------- FinOps brand: navy header, green marks, gold highlight ---------- */
+.brand { display: flex; align-items: center; gap: .65rem; }
+.brand .mark { width: 2rem; height: 2rem; flex: none; }
+.brand .mark rect { fill: #34c38f; }
+.brand .mark .coin { fill: var(--accent); }
+.brand .tagline { display: block; font-size: .72rem; color: #bfe8d4; letter-spacing: .08em; text-transform: uppercase; }
+header.top button { background: transparent; color: #fff; border-color: rgba(255, 255, 255, .35); }
+header.top button:hover { background: rgba(255, 255, 255, .12); }
+nav.tabs { box-shadow: 0 1px 0 var(--line); }
+nav.tabs button[aria-selected=true] { border-bottom-color: var(--accent); }
+.card h2 { color: var(--ink); }
+.tile.hero .v { color: var(--brand); }
+button.primary:hover:not(:disabled) { filter: brightness(1.08); }
+body.login-page { min-height: 100vh; background: var(--navy); display: grid; place-items: center; padding: 1rem; }
+body.login-page .login { margin: 0; width: 100%; max-width: 24rem; box-shadow: 0 12px 40px rgba(0, 0, 0, .35); }
+body.login-page .brand { margin-bottom: .75rem; }
+body.login-page .brand h1 { font-size: 1.3rem; margin: 0; font-family: Cambria, Georgia, serif; color: var(--ink); }
+body.login-page .brand .tagline { color: var(--muted); }
+body.login-page button.primary { width: 100%; margin-top: .4rem; padding: .6rem; }

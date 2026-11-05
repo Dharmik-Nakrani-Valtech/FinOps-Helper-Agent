@@ -5,11 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="{{ csrf_token }}">
   <title>FinOps Dashboard</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230a1f44'/%3E%3Crect x='5' y='19' width='5' height='9' rx='1' fill='%2334c38f'/%3E%3Crect x='13' y='14' width='5' height='14' rx='1' fill='%2334c38f'/%3E%3Crect x='21' y='8' width='5' height='20' rx='1' fill='%2334c38f'/%3E%3Ccircle cx='9' cy='9' r='4' fill='%23f5b700'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="{% static 'chat/app.css' %}">
 </head>
 <body data-start="{{ start_tab }}">
   <header class="top">
-    <h1>FinOps Dashboard</h1>
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="18" width="6" height="11" rx="1.5"/><rect x="13" y="12" width="6" height="17" rx="1.5"/><rect x="23" y="6" width="6" height="23" rx="1.5"/><circle class="coin" cx="8" cy="8" r="5"/></svg>
+      <div><h1>FinOps Helper</h1><span class="tagline">FinOps Dashboard</span></div>
+    </div>
     <div class="top-right">
       <form method="post" action="{% url 'logout' %}">{% csrf_token %}
         <span class="who">{{ request.user.get_username }}</span><button>Sign out</button>
