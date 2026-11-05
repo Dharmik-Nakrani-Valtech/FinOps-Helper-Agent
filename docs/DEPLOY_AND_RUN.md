@@ -186,6 +186,7 @@ Staff users see an **Admin** tab in the app; it opens the admin panel at `/admin
 
 - **What is enforced:** the API checks the role on every request (a forbidden request makes no model or Google call), and the page only shows the tabs the role allows. Superusers (the bootstrap `admin`) can do everything.
 - **Delegation is limited:** an Administrator can manage normal accounts only. They cannot see superusers, cannot set the superuser flag or individual permissions, can only assign the three roles above, and cannot delete their own account. Only a superuser can manage groups and permissions.
+- **The connection is shared:** when an Administrator connects a project successfully, it is saved for everyone, so Viewers and Analysts (who cannot connect) see the same project without doing anything. Order used for each user: their own connection, else the one an Administrator saved, else the deployment default (`FINOPS_DEFAULT_*`). Until one of these exists, Viewers see "No project is connected. Ask an administrator to connect one".
 - **Edits to a role stick:** roles are created the first time the app starts and never overwritten, so a superuser can change what a role allows (Groups) and a restart keeps it.
 - The database resets on restart (SQLite): users and role assignments you add are lost then; only the bootstrap `admin` is recreated. Keeping them needs a persistent database.
 

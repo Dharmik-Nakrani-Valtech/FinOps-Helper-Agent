@@ -15,3 +15,14 @@ class Access(models.Model):
             ("use_chat", "Can use the AI chat (each question costs model calls)"),
             ("connect_project", "Can connect the app to a different GCP project"),
         ]
+
+
+class SharedConnection(models.Model):
+    """The project an administrator last connected. Users without a connection of their own (Viewers, for
+    example, who cannot connect) use it. Single row, primary key 1; holds no secrets."""
+
+    project_id = models.CharField(max_length=63)
+    sa_email = models.CharField(max_length=128)
+    billing_table = models.CharField(max_length=255)
+    updated_by = models.CharField(max_length=150, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)

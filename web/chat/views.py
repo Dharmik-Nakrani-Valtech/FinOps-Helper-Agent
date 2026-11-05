@@ -23,6 +23,7 @@ from finops_agent.tools.metrics import get_resource_metrics
 from finops_agent.tools.recommender import NO_COMPUTE_NOTE, list_all_recommendations
 
 from . import agent_client
+from .models import SharedConnection
 from .serializers import (
     ChatSerializer,
     InventoryQuerySerializer,
@@ -115,10 +116,26 @@ def _default_connection() -> Settings | None:
         return None
 
 
+def _shared_connection() -> Settings | None:
+    """The project an administrator connected in the app, shared with every user; None if none or invalid."""
+    row = SharedConnection.objects.filter(pk=1).first()
+    if row is None:
+        return None
+    try:
+        return make_settings(row.project_id, row.sa_email, row.billing_table)
+    except ValueError:
+        return None
+
+
+def _deployment_connection() -> Settings | None:
+    """What a user without a connection of their own gets: the shared connection, else the deployment default."""
+    return _shared_connection() or _default_connection()
+
+
 @login_required
 def chat_page(request: HttpRequest) -> HttpResponse:
     """The single page: dashboard tabs, chat and connection form."""
-    default = _default_connection()
+    default = _deployment_connection()
     onboarded = "customer" in request.session or default is not None
     user = request.user
     can_dashboard = user.has_perm("chat.view_dashboard")
@@ -151,7 +168,7 @@ def _session_settings(request: Request) -> Settings | None:
     cfg = request.session.get("customer")
     if cfg:
         return make_settings(cfg["project_id"], cfg["sa_email"], cfg["billing_table"])
-    return _default_connection()
+    return _deployment_connection()
 
 
 class OnboardView(APIView):
@@ -176,6 +193,16 @@ class OnboardView(APIView):
                 "billing_table": d["billing_table"],
             }
             request.session["chat_session_id"] = str(uuid.uuid4())
+            # Shared with everyone who cannot connect themselves (Viewers and Analysts), and kept across restarts.
+            SharedConnection.objects.update_or_create(
+                pk=1,
+                defaults={
+                    "project_id": d["project_id"],
+                    "sa_email": d["sa_email"],
+                    "billing_table": d["billing_table"],
+                    "updated_by": request.user.get_username(),
+                },
+            )
         return Response(result, status=200 if result["ok"] else 422)
 
 
@@ -306,7 +333,11 @@ class _DashboardView(APIView):
         settings = _session_settings(request)
         if settings is None:
             return Response(
-                {"ok": False, "message": "Onboard a customer project first (POST /api/onboard)."}, status=409
+                {
+                    "ok": False,
+                    "message": "No project is connected. Ask an administrator to connect one (Connection tab).",
+                },
+                status=409,
             )
         with use_settings(settings):
             result = self.fetch(dict(ser.validated_data))

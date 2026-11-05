@@ -173,3 +173,48 @@ def test_a_manual_connection_overrides_the_default(signed_in, monkeypatch):
     other_source = signed_in.get("/api/dashboard/spend").json()["data_source"]
     assert other_source != default_source
     assert "already connected to" not in signed_in.get("/").content.decode()
+
+
+# ---- a connection made by an administrator is shared with users who cannot connect
+
+
+ONBOARD = {
+    "project_id": "demo-sandbox-0001",
+    "sa_email": "finops-ro@demo-sandbox-0001.iam.gserviceaccount.com",
+    "billing_table": "demo-sandbox-0001.billing.gcp_billing_export_v1_x",
+}
+
+
+def viewer_client() -> Client:
+    from django.contrib.auth.models import Group
+
+    user = get_user_model().objects.create_user("viewer", password=PASSWORD)
+    user.groups.add(Group.objects.get(name="Viewer"))
+    client = Client()
+    client.force_login(user)
+    return client
+
+
+def test_a_viewer_sees_nothing_until_an_administrator_connects(signed_in):
+    viewer = viewer_client()
+    r = viewer.get("/api/dashboard/spend")
+    assert r.status_code == 409 and "Ask an administrator" in r.json()["message"]
+
+
+def test_a_viewer_can_use_the_project_an_administrator_connected(signed_in, monkeypatch):
+    monkeypatch.setattr(
+        "chat.views.check_connectivity", lambda s: {"ok": True, "step": "dry_run_query", "message": "ok"}
+    )
+    assert signed_in.post("/api/onboard", ONBOARD, content_type="application/json").status_code == 200
+    viewer = viewer_client()
+    assert viewer.get("/api/dashboard/spend").status_code == 200
+    html = viewer.get("/").content.decode()
+    assert 'data-start="overview"' in html and "already connected to" in html
+
+
+def test_a_failed_connection_is_not_shared(signed_in, monkeypatch):
+    monkeypatch.setattr(
+        "chat.views.check_connectivity", lambda s: {"ok": False, "step": "dry_run_query", "message": "no"}
+    )
+    assert signed_in.post("/api/onboard", ONBOARD, content_type="application/json").status_code == 422
+    assert viewer_client().get("/api/dashboard/spend").status_code == 409
