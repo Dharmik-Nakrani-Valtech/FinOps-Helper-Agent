@@ -151,3 +151,15 @@ variable "django_superuser_username" {
   type        = string
   default     = "admin"
 }
+
+variable "grant_cloud_build_roles" {
+  description = "Grant the Cloud Build identity the roles a source build needs (see the platform module). Turn off only if your organization manages them."
+  type        = bool
+  default     = true
+}
+
+variable "cloud_build_service_account_email" {
+  description = "Account builds run as; empty = the project's default Compute Engine service account. Check with: gcloud builds get-default-service-account --project <PROJECT_ID>."
+  type        = string
+  default     = ""
+}

@@ -54,6 +54,8 @@ $env:PYTHONPATH = "..\agent"; ..\.venv\Scripts\python manage.py runserver
 ```
 Open http://127.0.0.1:8000, sign in, open the **Connection** tab and connect a project (needs `gcloud auth application-default login` as a user with tokenCreator on the read-only SA), then use the Overview, Recommendations, Resources, Metrics and Ask AI tabs. The chat needs Gemini access (ADK docs); `POST /api/onboard` and `POST /api/chat` require login and the CSRF token. With `docker compose up --build` (needs `DEV_PASSWORD` in your shell) the same app runs on :8080.
 
+On macOS or Linux the same thing is one command: `scripts/run.sh local` (creates `.venv`, installs, migrates, offers to create the first user, starts the dev server on :8000; needs Python 3.12). `scripts/run.sh check` runs all the project checks.
+
 ### API
 - `POST /api/onboard` `{project_id, sa_email, billing_table}`: impersonates the SA and runs a dry-run query; stores nothing secret.
 - `POST /api/chat` `{message}` (max 1000 chars): returns `{answer, sources[]}`.
@@ -63,7 +65,7 @@ Open http://127.0.0.1:8000, sign in, open the **Connection** tab and connect a p
 - Deploy: `terraform/modules/platform` (Cloud Run, Artifact Registry, platform SA); image push is automated in Phase 5.
 
 ## Set up in your own cloud
-One script deploys everything into a single GCP project: `scripts/deploy.ps1` (dry run with `-PlanOnly`). Deploy, run, update and remove it with `docs/DEPLOY_AND_RUN.md`.
+One script deploys everything into a single GCP project: `scripts/deploy.ps1` (PowerShell, dry run with `-PlanOnly`) or `scripts/deploy.sh` (bash on macOS, Linux, WSL and Cloud Shell, same stages, dry run with `--plan-only`; options are kebab-case, see `--help`). `scripts/run.sh` covers day to day: `local` (run the web app), `check` (ruff, mypy, pytest, terraform fmt), `proxy`, `logs` and `notify`. Deploy, run, update and remove it with `docs/DEPLOY_AND_RUN.md`.
 
 ## CI/CD
 - `ci.yml` (PRs and main): ruff, mypy, pytest, `terraform fmt/validate`, tflint, Docker build (no push), gitleaks over full history.

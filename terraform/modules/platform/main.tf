@@ -32,6 +32,22 @@ locals {
   )
 }
 
+data "google_project" "this" {
+  project_id = var.project_id
+
+  depends_on = [google_project_service.required]
+}
+
+locals {
+  # Cloud Build runs builds as this account (the default Compute Engine service account in newer projects).
+  cloud_build_sa_email = (
+    var.cloud_build_service_account_email != ""
+    ? var.cloud_build_service_account_email
+    : "${data.google_project.this.number}-compute@developer.gserviceaccount.com"
+  )
+  cloud_build_member = "serviceAccount:${local.cloud_build_sa_email}"
+}
+
 resource "google_project_service" "required" {
   for_each = var.enable_apis ? toset(local.required_apis) : toset([])
 
@@ -109,6 +125,37 @@ resource "google_secret_manager_secret_iam_member" "platform_reads_secret_key" {
   secret_id = google_secret_manager_secret.django_secret_key.secret_id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.platform.email}"
+}
+
+# Cloud Build identity: the three things `gcloud builds submit --tag` needs, no more. Without them the first build fails
+# with "403 ... does not have storage.objects.get access" (VERIFY: exact need per Google's current Cloud Build docs).
+# Reading the uploaded source is granted project-wide because the <project>_cloudbuild bucket is created by the first
+# build and cannot be named in a binding before that; it lets the account read objects in this project's buckets.
+resource "google_project_iam_member" "build_source_reader" {
+  count = var.grant_cloud_build_roles ? 1 : 0
+
+  project = var.project_id
+  role    = "roles/storage.objectViewer"
+  member  = local.cloud_build_member
+}
+
+resource "google_project_iam_member" "build_log_writer" {
+  count = var.grant_cloud_build_roles ? 1 : 0
+
+  project = var.project_id
+  role    = "roles/logging.logWriter"
+  member  = local.cloud_build_member
+}
+
+# Scoped to the one repository the images go to.
+resource "google_artifact_registry_repository_iam_member" "build_image_writer" {
+  count = var.grant_cloud_build_roles ? 1 : 0
+
+  project    = var.project_id
+  location   = var.region
+  repository = google_artifact_registry_repository.images.repository_id
+  role       = "roles/artifactregistry.writer"
+  member     = local.cloud_build_member
 }
 
 # The platform SA needs tokenCreator ONLY on each customer read-only SA (granted by the

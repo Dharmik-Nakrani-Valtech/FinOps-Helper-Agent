@@ -22,3 +22,8 @@ output "github_deployer_sa_email" {
   description = "Set as the WIF_SERVICE_ACCOUNT repository variable."
   value       = local.wif_enabled ? google_service_account.deployer[0].email : null
 }
+
+output "cloud_build_service_account" {
+  description = "The account that builds run as and that was granted the build roles (null when grant_cloud_build_roles is false)."
+  value       = var.grant_cloud_build_roles ? local.cloud_build_sa_email : null
+}

@@ -4,6 +4,8 @@ The complete guide: deploy the whole system into one GCP project, check it, run 
 
 Placeholders are in `<...>`. Never put real project IDs or secrets in the repo, and never create service account key files.
 
+> **Bash instead of PowerShell (macOS, Linux, WSL, Cloud Shell):** use `scripts/deploy.sh` for every `deploy.ps1` command in this guide. Options are the same in kebab-case: `-ProjectId X` is `--project-id X`, `-PlanOnly` is `--plan-only`, `-AllowPublicAccess` is `--allow-public-access`, `-InvokerMember` is `--invoker-member` (repeat it for several), `-RecommenderRoles` is `--recommender-role` (repeat it). `scripts/deploy.sh --help` lists them all. It needs `gcloud`, `terraform`, `curl` and `openssl`. For the day-to-day commands below use `scripts/run.sh`: `local` (4.6), `check`, `proxy --project-id <PROJECT_ID>` (private mode, section 4.2), `logs --project-id <PROJECT_ID>` and `notify`. The helper scripts this guide mentions (`check_model`, `find_recommender_roles`, `check_recommenders`) are PowerShell and are not in `scripts/` of this checkout; there is no bash version.
+
 ## 0. The short version
 
 1. Sign in with an account that **owns the project** (section 2).
@@ -254,7 +256,8 @@ Cloud Run scales to zero. Costs come from Artifact Registry storage, BigQuery qu
 | The script stops saying the billing export dataset does not exist, or Terraform fails with 404 "Not found: Dataset <project>:billing_export" | You told the deploy not to create the dataset (`-UseExistingBillingDataset` or `-BillingExportProject`) but no dataset with that name exists there. List datasets (`bq ls --project_id <PROJECT_ID>`) and re-run with the real name (`-BillingExportDataset`, plus `-BillingExportProject` if elsewhere), or drop the flag so an empty one is created. A partly finished deploy resumes safely |
 | `billing_export_table must be the FULL name` | Give `<project>.<dataset>.<table>`, not only the table name |
 | `-RecommenderLocations ... is not a list of GCP zones or regions` | Use comma-separated zones without spaces, or leave it out |
-| Build fails 3 times | New project: Cloud Build may need roles on its default build service account (VERIFY V27); retry after a minute |
+| Build fails with `403 ... does not have storage.objects.get access` (or cannot push the image or write logs) | The account Cloud Build runs as had no roles. Stage 1 now grants it, on the project's default Compute Engine account, read access to the uploaded source, write access to the image repository and log writing (Terraform `grant_cloud_build_roles`). Re-run the deploy; allow a minute or two for IAM to apply. If it still fails, run `gcloud builds get-default-service-account --project <PROJECT_ID>`; when it shows another account, re-run with `-CloudBuildServiceAccount <email>` (bash: `--cloud-build-service-account`). To manage these roles yourself use `-SkipCloudBuildRoles` (`--skip-cloud-build-roles`) |
+| Build fails 3 times for another reason | Retry after a minute; read the first build error above the retry warning |
 | Cloud Run revision fails to start | A secret has no enabled version; re-run the script (step 3 fills it) |
 | The direct URL answers 403 Forbidden (a Google error page) | Deployed without `-AllowPublicAccess`, so the service is private; re-run with it and your usual options |
 | Browser says 403 at the proxy | Your account is not in `-InvokerMember`; re-run with it |

@@ -191,3 +191,20 @@ variable "github_allowed_ref" {
     error_message = "github_allowed_ref must look like refs/heads/main."
   }
 }
+
+variable "grant_cloud_build_roles" {
+  description = "Give the Cloud Build identity the roles a source build needs (read the uploaded source, push to the image repository, write build logs). Newer projects, and projects whose organization removes default roles, give it none, so the first image build fails with 403 storage.objects.get. Set false to manage this yourself."
+  type        = bool
+  default     = true
+}
+
+variable "cloud_build_service_account_email" {
+  description = "Service account the builds run as. Empty means the project's default Compute Engine service account (<project number>-compute@developer.gserviceaccount.com), which Cloud Build uses by default in newer projects. Set it when `gcloud builds get-default-service-account` shows another account."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.cloud_build_service_account_email == "" || can(regex("^[a-z0-9][a-z0-9-]*@[a-z][a-z0-9-]*\\.(iam\\.)?gserviceaccount\\.com$|^[0-9]+-compute@developer\\.gserviceaccount\\.com$", var.cloud_build_service_account_email))
+    error_message = "cloud_build_service_account_email must be a service account email such as <name>@<project>.iam.gserviceaccount.com."
+  }
+}

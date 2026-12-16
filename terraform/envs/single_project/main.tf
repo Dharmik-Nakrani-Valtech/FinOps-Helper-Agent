@@ -66,6 +66,9 @@ module "platform" {
   max_bytes_billed          = var.max_bytes_billed_gib == null ? 0 : floor(var.max_bytes_billed_gib * 1073741824)
   partition_mode            = var.partition_mode
   vertex_ai_location        = var.vertex_ai_location
+  grant_cloud_build_roles   = var.grant_cloud_build_roles
+
+  cloud_build_service_account_email = var.cloud_build_service_account_email
 
   # Pre-connect the app to this project so the connection survives sign-in, expiry and restarts.
   default_connection = {

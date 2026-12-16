@@ -38,6 +38,9 @@ param(
     [string]$RecommenderLocations = "",
     [string[]]$InvokerMember = @(),
     [string]$ImageTag = "",
+    # Cloud Build needs a few roles on the account its builds run as (newer projects give it none). They are granted by default.
+    [switch]$SkipCloudBuildRoles,
+    [string]$CloudBuildServiceAccount = "",
     [switch]$PlanOnly,
     [switch]$SkipBuild,
     [switch]$AutoApprove,
@@ -319,6 +322,8 @@ if ($RecommenderRoles.Count -gt 0) {
 if ($MaxBytesBilledGiB -gt 0) { $env:TF_VAR_max_bytes_billed_gib = "$MaxBytesBilledGiB" }
 if ($PartitionMode) { $env:TF_VAR_partition_mode = $PartitionMode }
 if ($VertexLocation) { $env:TF_VAR_vertex_ai_location = $VertexLocation }
+if ($SkipCloudBuildRoles) { $env:TF_VAR_grant_cloud_build_roles = "false" }
+if ($CloudBuildServiceAccount) { $env:TF_VAR_cloud_build_service_account_email = $CloudBuildServiceAccount }
 
 Write-Host "  Project: $ProjectId  Region: $Region  Terraform: $TfDir"
 Write-Step "Bootstrap APIs"
@@ -338,13 +343,17 @@ if ($PlanOnly) {
 $approve = if ($AutoApprove) { @("-auto-approve") } else { @() }
 
 # ---------------------------------------------------------------- 2. terraform stage 1
-Write-Step "2/5 Terraform stage 1: APIs, platform service account, registry, empty secrets"
+Write-Step "2/5 Terraform stage 1: APIs, platform service account, registry, empty secrets, build roles"
 $stage1 = @(
     "module.platform.google_project_service.required",
     "module.platform.google_service_account.platform",
     "module.platform.google_artifact_registry_repository.images",
     "module.platform.google_secret_manager_secret.django_secret_key",
-    "module.platform.google_secret_manager_secret.admin_password"
+    "module.platform.google_secret_manager_secret.admin_password",
+    # the roles the image build needs; they must exist before step 4 (a build without them fails with 403)
+    "module.platform.google_project_iam_member.build_source_reader",
+    "module.platform.google_project_iam_member.build_log_writer",
+    "module.platform.google_artifact_registry_repository_iam_member.build_image_writer"
 ) | ForEach-Object { "-target=$_" }
 Invoke-Terraform (@("apply", "-input=false") + (Get-ParallelismArgs) + $stage1 + $approve) -Retry:$AutoApprove
 
