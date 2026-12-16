@@ -145,17 +145,22 @@ const AGENT_LABELS = { cost_analyst: "cost analyst", resource_analyst: "resource
 
 let busy = false;
 async function ask(message) {
-  if (busy || !message.trim()) return;
+  if (busy || !message.trim()) return null;
   showTab("chat");
   busy = true; sendBtn.disabled = true;
+  stopSpeaking();
   addMessage("user", message);
   const pending = addMessage("bot typing", "Thinking");
   const { status, data } = await post("/api/chat", { message });
   pending.remove();
+  let answer = null;
   if (status === 200 && data.ok) {
+    answer = data.answer || "";
+    lastAnswer = answer;
     const bot = addMessage("bot");
     renderMarkdown(bot, data.answer || "");
     renderSources(bot, data.sources);
+    if (speakToggle.checked && !conv.active) speak(answer); // a voice conversation reads the answer itself
     if (data.agent) {
       const who = el("div", "hint", `Answered by the ${AGENT_LABELS[data.agent] || data.agent}`);
       bot.append(who);
@@ -170,6 +175,7 @@ async function ask(message) {
     addMessage("err", describeError(status, data));
   }
   busy = false; sendBtn.disabled = false; msgInput.focus();
+  return answer;
 }
 
 $("chat-form").addEventListener("submit", (e) => {
@@ -184,6 +190,280 @@ document.querySelectorAll(".chip").forEach((b) => b.addEventListener("click", ()
 function updateCounter() { $("counter").textContent = `${msgInput.value.length} / 1000`; }
 msgInput.addEventListener("input", updateCounter);
 updateCounter();
+
+/* ---------- voice: the browser's own speech APIs; this app never sees audio ---------- */
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+const canListen = Boolean(SpeechRec);
+const canSpeak = "speechSynthesis" in window && "SpeechSynthesisUtterance" in window;
+const micBtn = $("mic"), convBtn = $("voice-conv"), speakToggle = $("speak-toggle"), speakStop = $("speak-stop");
+const speakLast = $("speak-last"), voiceCancel = $("voice-cancel"), voiceMsg = $("voice-msg");
+const voiceSelect = $("voice-select"), rateInput = $("voice-rate");
+const SEND_GRACE_MS = 2500; // time to cancel a spoken question before it is sent
+const MAX_VOICE_TURNS = 10; // questions per voice conversation: each one is a model call
+const MAX_SILENCES = 2; // quiet listening rounds in a row before the conversation ends
+const VOICE_ERRORS = {
+  "not-allowed": "Microphone access is blocked. Allow it for this site in the browser, then try again.",
+  "service-not-allowed": "Speech recognition is not allowed in this browser or by its settings.",
+  "audio-capture": "No microphone was found.",
+  "network": "The browser's speech service could not be reached.",
+  "start-failed": "Voice input could not start. Try again.",
+};
+
+/* voice-helpers:start (pure functions, no DOM: unit-tested outside the browser) */
+const MAX_SPOKEN_CHARS = 1500;
+function normalizeSpeech(text) {
+  return text.toLowerCase().replace(/[^a-z0-9' ]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+// Only a whole utterance is a command, so a real question that contains "stop" is never swallowed.
+const VOICE_COMMANDS = {
+  stop: ["stop", "stop listening", "exit", "end conversation", "end voice conversation", "goodbye", "good bye"],
+  cancel: ["cancel", "never mind", "nevermind", "scratch that", "discard"],
+  repeat: ["repeat", "repeat that", "say that again", "read that again", "read it again", "again"],
+};
+function voiceCommand(text) {
+  const spoken = normalizeSpeech(text);
+  for (const [name, phrases] of Object.entries(VOICE_COMMANDS)) {
+    if (phrases.includes(spoken)) return name;
+  }
+  return null;
+}
+
+// Markdown, tables and the Source line are for the eyes: speak the words only, and say when the rest is on screen.
+function plainForSpeech(text) {
+  const lines = text
+    .replace(/```[\s\S]*?```/g, " ")
+    .split("\n")
+    .filter((line) => !/^\s*source\b/i.test(line) && !/^[\s|:-]+$/.test(line))
+    .map((line) => (/^\s*\|/.test(line) ? line.replace(/^\s*\||\|\s*$/g, "").split("|").map((c) => c.trim()).join(", ") : line));
+  const words = lines
+    .join("\n")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^\s*([-*•]|\d+\.)\s+/gm, "")
+    .replace(/[`*#>]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (words.length <= MAX_SPOKEN_CHARS) return words;
+  return `${words.slice(0, MAX_SPOKEN_CHARS)} ... The rest of the answer is on screen.`;
+}
+/* voice-helpers:end */
+
+const conv = { active: false, turns: 0, id: 0 };
+let recognizer = null;
+let lastAnswer = "";
+let pendingCancel = null; // set while a spoken question waits to be sent
+let speakDone = null; // resolves the current spoken answer
+
+function setVoiceMsg(text) { voiceMsg.textContent = text; }
+
+if (canListen || canSpeak) { $("voice-row").hidden = false; $("voice-hint").hidden = false; }
+if (canListen) { micBtn.hidden = false; convBtn.hidden = false; }
+if (canSpeak) {
+  speakLast.hidden = false;
+  $("speak-label").hidden = false;
+  speakToggle.checked = localStorage.getItem("finops-read-aloud") === "1";
+  $("voice-options").hidden = false;
+}
+
+/* ----- speaking ----- */
+function chosenVoice() {
+  const name = localStorage.getItem("finops-voice");
+  return window.speechSynthesis.getVoices().find((v) => v.name === name) || null;
+}
+
+function fillVoices() {
+  if (!canSpeak) return;
+  const lang = (navigator.language || "en").split("-")[0].toLowerCase();
+  const all = window.speechSynthesis.getVoices();
+  const mine = all.filter((v) => v.lang.toLowerCase().startsWith(lang));
+  const shown = mine.length ? mine : all;
+  voiceSelect.replaceChildren(el("option", null, "Default voice"));
+  voiceSelect.firstChild.value = "";
+  shown.forEach((v) => {
+    const o = el("option", null, `${v.name} (${v.lang})`);
+    o.value = v.name;
+    voiceSelect.append(o);
+  });
+  voiceSelect.value = localStorage.getItem("finops-voice") || "";
+}
+if (canSpeak) {
+  fillVoices();
+  window.speechSynthesis.addEventListener("voiceschanged", fillVoices); // the list loads late in some browsers
+  const savedRate = Number(localStorage.getItem("finops-voice-rate"));
+  if (savedRate >= 0.7 && savedRate <= 1.5) rateInput.value = String(savedRate);
+}
+voiceSelect.addEventListener("change", () => localStorage.setItem("finops-voice", voiceSelect.value));
+rateInput.addEventListener("change", () => localStorage.setItem("finops-voice-rate", rateInput.value));
+
+function stopSpeaking() {
+  if (canSpeak) window.speechSynthesis.cancel();
+  speakStop.hidden = true;
+  if (speakDone) speakDone();
+}
+
+// Speaks `text`; the promise resolves when it has finished or was stopped.
+function speakAsync(text) {
+  const words = plainForSpeech(text);
+  if (!canSpeak || !words) return Promise.resolve();
+  window.speechSynthesis.cancel();
+  return new Promise((resolve) => {
+    const utter = new SpeechSynthesisUtterance(words);
+    const voice = chosenVoice();
+    if (voice) utter.voice = voice;
+    utter.lang = voice ? voice.lang : navigator.language || "en-US";
+    utter.rate = Number(rateInput.value) || 1;
+    const done = () => { speakDone = null; speakStop.hidden = true; resolve(); };
+    utter.onend = done;
+    utter.onerror = done;
+    speakDone = done;
+    speakStop.hidden = false;
+    window.speechSynthesis.speak(utter);
+  });
+}
+function speak(text) { speakAsync(text); }
+
+speakToggle.addEventListener("change", () => {
+  localStorage.setItem("finops-read-aloud", speakToggle.checked ? "1" : "0");
+  if (!speakToggle.checked) stopSpeaking();
+});
+speakStop.addEventListener("click", stopSpeaking);
+speakLast.addEventListener("click", () => { if (lastAnswer) speak(lastAnswer); else setVoiceMsg("There is no answer to read yet."); });
+
+/* ----- listening ----- */
+// One listening round. Resolves {text, error}; the text is also shown in the question box as it is heard.
+function listenOnce() {
+  stopSpeaking(); // never transcribe the assistant's own voice
+  return new Promise((resolve) => {
+    let rec;
+    try { rec = new SpeechRec(); } catch (_) { resolve({ text: "", error: "start-failed" }); return; }
+    recognizer = rec;
+    rec.lang = navigator.language || "en-US";
+    rec.interimResults = true;
+    rec.continuous = false;
+    const base = msgInput.value ? `${msgInput.value.trimEnd()} ` : "";
+    let text = "", error = "";
+    rec.onresult = (e) => {
+      let heard = "";
+      for (const r of e.results) heard += r[0].transcript;
+      text = heard;
+      msgInput.value = (base + heard).slice(0, 1000);
+      updateCounter();
+    };
+    rec.onerror = (e) => { error = e.error === "aborted" ? "" : e.error; };
+    rec.onend = () => { recognizer = null; resolve({ text: text.trim(), error }); };
+    try { rec.start(); } catch (_) { recognizer = null; resolve({ text: "", error: "start-failed" }); }
+  });
+}
+
+function voiceUi() {
+  const dictating = Boolean(recognizer) && !conv.active;
+  micBtn.setAttribute("aria-pressed", dictating ? "true" : "false");
+  micBtn.textContent = dictating ? "Stop" : "Speak";
+  micBtn.disabled = conv.active;
+  convBtn.setAttribute("aria-pressed", conv.active ? "true" : "false");
+  convBtn.textContent = conv.active ? "End voice conversation" : "Voice conversation";
+  convBtn.disabled = Boolean(recognizer) && !conv.active;
+}
+
+// Dictation: fills the question box and stops. Nothing is sent until the user presses Ask.
+async function dictate() {
+  setVoiceMsg("Listening...");
+  const pending = listenOnce();
+  voiceUi();
+  const { text, error } = await pending;
+  voiceUi();
+  if (error === "no-speech") setVoiceMsg("Nothing was heard. Press Speak and try again.");
+  else if (error) setVoiceMsg(VOICE_ERRORS[error] || `Voice input stopped (${error}).`);
+  else setVoiceMsg(text ? "Check the text, then press Ask." : "");
+  msgInput.focus();
+}
+
+// A spoken question waits briefly so it can be cancelled before it costs a model call.
+function graceToSend(text) {
+  return new Promise((resolve) => {
+    setVoiceMsg(`Sending: "${text}" (press Cancel or Escape to discard)`);
+    voiceCancel.hidden = false;
+    const timer = setTimeout(() => finish(true), SEND_GRACE_MS);
+    function finish(send) {
+      clearTimeout(timer);
+      voiceCancel.hidden = true;
+      pendingCancel = null;
+      resolve(send);
+    }
+    pendingCancel = () => finish(false);
+  });
+}
+
+function clearQuestionBox() { msgInput.value = ""; updateCounter(); }
+
+// Hands-free loop: listen, send, read the answer aloud, listen again. Bounded and always stoppable.
+async function converse() {
+  const id = ++conv.id;
+  const alive = () => conv.active && conv.id === id; // a newer conversation must not be ended by this one unwinding
+  conv.active = true;
+  conv.turns = 0;
+  let silences = 0;
+  let ending = "";
+  voiceUi();
+  while (alive() && conv.turns < MAX_VOICE_TURNS) {
+    setVoiceMsg("Listening... say \"stop\" to end, or \"repeat\" to hear the last answer again.");
+    const heard = listenOnce();
+    voiceUi();
+    const { text, error } = await heard;
+    if (!alive()) break;
+    if (error && error !== "no-speech") { ending = VOICE_ERRORS[error] || `Voice input stopped (${error}).`; break; }
+    if (!text) {
+      silences += 1;
+      if (silences >= MAX_SILENCES) { ending = "Nothing was heard, so the voice conversation ended."; break; }
+      continue;
+    }
+    silences = 0;
+    const command = voiceCommand(text);
+    if (command === "stop") break;
+    clearQuestionBox();
+    if (command === "cancel") { setVoiceMsg("Discarded."); continue; }
+    if (command === "repeat") {
+      if (lastAnswer) await speakAsync(lastAnswer);
+      continue;
+    }
+    msgInput.value = text.slice(0, 1000);
+    updateCounter();
+    const send = await graceToSend(text);
+    if (!alive()) break;
+    clearQuestionBox();
+    if (!send) { setVoiceMsg("Discarded."); continue; }
+    conv.turns += 1;
+    setVoiceMsg("Thinking...");
+    const answer = await ask(text);
+    if (!alive()) break;
+    if (answer === null) { ending = "That question could not be answered, so the voice conversation paused."; break; }
+    await speakAsync(answer);
+  }
+  if (alive() && conv.turns >= MAX_VOICE_TURNS) ending = `Voice conversation ended after ${MAX_VOICE_TURNS} questions. Start it again to continue.`;
+  if (conv.id !== id) return;
+  conv.active = false;
+  stopSpeaking();
+  voiceCancel.hidden = true;
+  voiceUi();
+  setVoiceMsg(ending);
+}
+
+function endConversation() {
+  conv.active = false;
+  if (recognizer) recognizer.abort();
+  if (pendingCancel) pendingCancel();
+  stopSpeaking();
+}
+
+micBtn.addEventListener("click", () => { if (recognizer) recognizer.stop(); else dictate(); });
+convBtn.addEventListener("click", () => { if (conv.active) endConversation(); else converse(); });
+voiceCancel.addEventListener("click", () => { if (pendingCancel) pendingCancel(); });
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (pendingCancel) pendingCancel();
+  else if (conv.active) endConversation();
+  else { stopSpeaking(); if (recognizer) recognizer.abort(); }
+});
 
 /* ---------- onboarding ---------- */
 function setStep(id, state) { $(id).className = state; }

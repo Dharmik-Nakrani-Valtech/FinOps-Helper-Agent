@@ -204,10 +204,24 @@
         <div id="log" aria-live="polite"></div>
         <form class="ask" id="chat-form">
           <input id="msg" maxlength="1000" placeholder="Ask a cost question..." autocomplete="off" aria-label="Your question">
+          <button type="button" id="mic" aria-pressed="false" title="Dictate your question; nothing is sent until you press Ask" hidden>Speak</button>
+          <button type="button" id="voice-conv" aria-pressed="false" title="Hands-free: ask by voice and hear the answers" hidden>Voice conversation</button>
           <button class="primary" id="send">Ask</button>
         </form>
+        <div class="voice" id="voice-row" hidden>
+          <label id="speak-label" hidden><input type="checkbox" id="speak-toggle"> Read answers aloud</label>
+          <span id="voice-options" hidden>
+            <label for="voice-select">Voice</label> <select id="voice-select"></select>
+            <label for="voice-rate">Speed</label> <input type="range" id="voice-rate" min="0.7" max="1.5" step="0.1" value="1">
+          </span>
+          <button type="button" id="speak-last" hidden>Read last answer</button>
+          <button type="button" id="speak-stop" hidden>Stop reading</button>
+          <button type="button" id="voice-cancel" hidden>Cancel</button>
+          <span id="voice-msg" class="hint" aria-live="polite"></span>
+        </div>
         <div class="counter" id="counter"></div>
         <div class="hint">Answers come only from your billing export, the Recommender API and Asset Inventory, and cite their source and time range. Savings are the API's own estimates.</div>
+        <div class="hint" id="voice-hint" hidden>Voice: "Speak" fills the box with what you say so you can check it before pressing Ask. "Voice conversation" is hands-free: it listens, sends your question after a short pause in which you can press Cancel or Escape, reads the answer aloud and listens again; say "stop" to end, "cancel" to discard a question or "repeat" to hear the last answer again. It ends by itself after 10 questions or when nothing is heard. Each spoken question is a model call. Speech recognition is done by your browser's speech service, which in some browsers (Chrome, for example) sends the audio to the browser vendor's cloud. Do not speak confidential details if that is not acceptable. This app never receives or stores audio.</div>
       </div>
     </section>
 

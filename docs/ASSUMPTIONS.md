@@ -237,6 +237,67 @@ NO security review yet: get one from the Valtech security owner before enabling 
 - **H6** A storage failure is logged and swallowed, so it can never break the Checks response or the scheduled job.
   History is shared by everyone connected to the project, the same as the rule settings.
 
+## Bash scripts (`scripts/deploy.sh`, `scripts/run.sh`)
+
+- **B1 (VERIFY)** `deploy.sh` is a port of `deploy.ps1` (same stages, checks, retries and TF_VAR settings). It was exercised only
+  against stand-in `gcloud`, `terraform`, `curl` and `openssl` commands (plan only, full flow, retry after a timeout, argument
+  errors) on macOS bash 3.2; it has NEVER deployed a real project. Do a `--plan-only` first, then compare with `deploy.ps1`.
+- **B2** Differences: options are kebab-case; repeatable `--invoker-member` and `--recommender-role`; the permission and
+  dataset pre-checks use `curl` and plain text parsing of the JSON answers (no `jq` or Python needed), and fall back to a
+  warning when an answer cannot be read, as in PowerShell. The secret value goes to `gcloud` on stdin (no temp file).
+- **B3** `run.sh` (`local`, `check`, `proxy`, `logs`, `notify`) was run for its argument handling and the Cloud Run
+  commands with a stand-in `gcloud`; `local` and `check` need Python 3.12 and were not run on this machine (3.9 only).
+- **B4** The docs mention three other PowerShell helpers (`check_model`, `find_recommender_roles`, `check_recommenders`); they
+  are not in `scripts/` of this checkout, so there is no bash version (and the docs point at files that are missing). Shell scripts need LF line endings (`.gitattributes`); they are not linted by CI (no shellcheck step).
+
+## Voice assistant in the AI chat (`app.js`, "voice" block)
+
+- **A1 (VERIFY)** Never tried in a browser (no browser on the dev machine). The script was parsed with JavaScriptCore; the
+  pure helpers (command words, text prepared for speech) were run there; the listen/send/speak loop was reviewed by hand
+  only, with no fake speech engine. Test it in Chrome or Edge before relying on it. Dictation needs `SpeechRecognition` /
+  `webkitSpeechRecognition` (not in Firefox); reading aloud needs `speechSynthesis`. Controls that the browser cannot
+  support stay hidden.
+- **A2 Privacy** Recognition is done by the browser's speech service, not this app. In some browsers (Chrome is the known
+  case) the audio goes to the vendor's cloud; I did not verify each browser. The page says so. The app never receives audio,
+  only the text of a question. Valtech should confirm whether speaking client questions this way is acceptable; if not,
+  remove the Speak and Voice conversation buttons (the `hidden` handling at the top of the voice block).
+- **A3 Three modes.** (1) Speak: dictation into the question box, never sends. (2) Read answers aloud: off by default,
+  remembered in `localStorage`. (3) Voice conversation: hands-free loop of listen, send, read the answer, listen again.
+- **A4 Cost and safety limits of the conversation mode.** Each spoken question is a model call, so: an explicit start, a
+  2.5 second grace period before every send (Cancel button or Escape discards it), at most 10 questions per conversation,
+  it ends after 2 quiet listening rounds, and on any recognition error. It never listens while speaking (no echo). The chat
+  rate limit (`FINOPS_CHAT_RATE`) still applies. Spoken question text appears in the chat log like a typed one.
+- **A5 Voice commands.** Only a whole utterance counts: "stop" (end), "cancel" or "never mind" (discard), "repeat" or "say
+  that again" (re-read the last answer). A question that merely contains "stop" is sent as a question. English phrases only.
+- **A6 Speech text.** Markdown, code blocks, table pipes and the `Source:` line are not spoken (tables become comma-separated
+  cells); at most 1500 characters are read, then "The rest of the answer is on screen." Sources stay on screen only. Numbers
+  and currency are read by the browser's voice and may sound odd. A voice list and speed (0.7 to 1.5) are offered, filtered to
+  the browser language, and remembered in the browser. Recognition and the default voice follow the browser's language, so
+  non-English speech was not checked.
+- **A7** No server change, no new endpoint and no new dependency. The app sets no CSP or Permissions-Policy, so the
+  microphone prompt appears for the app's own origin; a later header such as `microphone=()` would silently disable dictation.
+  Not done: wake word, server-side speech (Google Speech-to-Text / Text-to-Speech), spoken sources, interrupting the voice
+  by talking over it.
+
+## Cloud Build roles (`terraform/modules/platform`, stage 1)
+
+- **C1 (VERIFY)** Not planned or applied against a real project: `terraform validate` passes and the scripts were run with
+  stand-in tools, but the project number lookup (`data.google_project`) and the three bindings were never applied. Run
+  `-PlanOnly` first: it should add three IAM bindings and no destroys.
+- **C2** The three grants for the build account (default: `<project number>-compute@developer.gserviceaccount.com`):
+  `roles/storage.objectViewer` (read the uploaded source), `roles/logging.logWriter`, and `roles/artifactregistry.writer`
+  on the one image repository. Whether these three are exactly what `gcloud builds submit --tag` needs is from the failure
+  seen on a real project (storage.objects.get denied) plus general knowledge of Cloud Build; confirm against Google's current docs.
+- **C3** `storage.objectViewer` is project-wide, because the `<project>_cloudbuild` bucket is created by the first build and a
+  binding cannot name it before that. It lets the build account read objects in all of this project's buckets. A bucket-scoped
+  grant, or an IAM condition on the bucket name, would be narrower; not done because it is unverified here.
+- **C4** The binding fails if the account does not exist (a project where the Compute Engine API was never enabled has no
+  default Compute account). Then set `cloud_build_service_account_email` to the account `gcloud builds get-default-service-account`
+  shows, or `grant_cloud_build_roles = false`.
+- **C5** The roles are in stage 1 so they exist before the image build (step 4). The retry loop around the build still treats every
+  failure as transient; it does not yet stop early on this error.
+- **C6** The `poc` environment also uses the platform module and now gets these grants by default.
+
 ## Design notes
 - The only values substituted into SQL are the validated billing table name and fixed `group_by` expressions. Everything user-controlled (dates, limits, label key) is a query parameter.
 - Citations show the billing table with the project ID masked.

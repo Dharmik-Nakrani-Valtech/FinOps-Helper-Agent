@@ -1,3 +1,4 @@
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -679,3 +680,38 @@ def test_forecast_endpoint_returns_projection_with_assumptions_and_no_llm(connec
 def test_forecast_requires_login_and_a_connection(db, client):
     assert Client().get("/api/dashboard/forecast").status_code in (401, 403)
     assert client.get("/api/dashboard/forecast").status_code == 409
+
+
+# ---- voice
+
+
+def _voice_block() -> str:
+    js = (Path(views.__file__).parent / "static/chat/app.js").read_text()
+    return js[js.index("/* ---------- voice") : js.index("/* ---------- onboarding")]
+
+
+def test_chat_page_has_voice_controls_hidden_until_the_browser_supports_them(client):
+    html = client.get("/").content.decode()
+    ids = ("mic", "voice-conv", "speak-toggle", "speak-last", "speak-stop", "voice-cancel")
+    for name in (*ids, "voice-select", "voice-rate", "voice-msg", "voice-hint"):
+        assert f'id="{name}"' in html
+    for name in ("mic", "voice-conv", "speak-last", "voice-cancel"):  # shown by the script only when the browser can
+        assert f'id="{name}"' in html and html.split(f'id="{name}"')[1].split(">")[0].count("hidden") == 1
+    assert "never receives or stores audio" in html and "10 questions" in html
+
+
+def test_dictation_never_sends_and_a_spoken_question_always_waits_to_be_cancelled():
+    voice = _voice_block()
+    dictate = voice[voice.index("async function dictate()") : voice.index("// A spoken question waits")]
+    assert "ask(" not in dictate and "post(" not in dictate  # dictation only fills the box
+    assert "fetch(" not in voice and "post(" not in voice and "innerHTML" not in voice
+    converse = voice[voice.index("async function converse()") : voice.index("function endConversation()")]
+    assert converse.index("await graceToSend(") < converse.index("await ask(")  # the grace period comes first
+    assert converse.count("ask(") == 1 and "alive()" in converse
+
+
+def test_voice_conversation_is_bounded():
+    voice = _voice_block()
+    assert "const MAX_VOICE_TURNS = 10;" in voice and "const MAX_SILENCES = 2;" in voice
+    assert "conv.turns < MAX_VOICE_TURNS" in voice and "silences >= MAX_SILENCES" in voice
+    assert 'e.key !== "Escape"' in voice  # Escape always ends or cancels
