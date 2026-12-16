@@ -260,9 +260,12 @@ NO security review yet: get one from the Valtech security owner before enabling 
 - **A2 Privacy** Recognition is done by the browser's speech service, not this app. In some browsers (Chrome is the known
   case) the audio goes to the vendor's cloud; I did not verify each browser. The page says so. The app never receives audio,
   only the text of a question. Valtech should confirm whether speaking client questions this way is acceptable; if not,
-  remove the Speak and Voice conversation buttons (the `hidden` handling at the top of the voice block).
-- **A3 Three modes.** (1) Speak: dictation into the question box, never sends. (2) Read answers aloud: off by default,
-  remembered in `localStorage`. (3) Voice conversation: hands-free loop of listen, send, read the answer, listen again.
+  remove the Voice button (the `hidden` handling at the top of the voice block).
+- **A3 Modes.** One "Voice" button starts a hands-free conversation immediately (listen, send, read the answer, listen again).
+  While it runs a popup in the corner shows the state: a pulsing microphone while listening (with the words heard so far),
+  then sending (with Cancel), thinking, and speaking. The popup is outside the tabs, so it stays visible if you switch tab.
+  There is no separate dictation button any more. "Read answers aloud" (off by default, remembered in `localStorage`)
+  still reads typed questions' answers.
 - **A4 Cost and safety limits of the conversation mode.** Each spoken question is a model call, so: an explicit start, a
   2.5 second grace period before every send (Cancel button or Escape discards it), at most 10 questions per conversation,
   it ends after 2 quiet listening rounds, and on any recognition error. It never listens while speaking (no echo). The chat

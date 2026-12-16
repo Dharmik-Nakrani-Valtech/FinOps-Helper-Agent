@@ -195,8 +195,9 @@ updateCounter();
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
 const canListen = Boolean(SpeechRec);
 const canSpeak = "speechSynthesis" in window && "SpeechSynthesisUtterance" in window;
-const micBtn = $("mic"), convBtn = $("voice-conv"), speakToggle = $("speak-toggle"), speakStop = $("speak-stop");
+const convBtn = $("voice-conv"), speakToggle = $("speak-toggle"), speakStop = $("speak-stop");
 const speakLast = $("speak-last"), voiceCancel = $("voice-cancel"), voiceMsg = $("voice-msg");
+const popup = $("voice-popup"), popupPhase = $("voice-phase"), popupText = $("voice-popup-text"), popupHint = $("voice-popup-hint");
 const voiceSelect = $("voice-select"), rateInput = $("voice-rate");
 const SEND_GRACE_MS = 2500; // time to cancel a spoken question before it is sent
 const MAX_VOICE_TURNS = 10; // questions per voice conversation: each one is a model call
@@ -256,8 +257,17 @@ let speakDone = null; // resolves the current spoken answer
 
 function setVoiceMsg(text) { voiceMsg.textContent = text; }
 
+// The popup shows what the assistant is doing: listening (pulsing microphone), sending, thinking, speaking.
+const PHASES = { listening: "Listening", sending: "Sending", thinking: "Thinking", speaking: "Speaking" };
+function setPhase(phase, text, hint) {
+  popup.className = `voice-popup phase-${phase}`;
+  popupPhase.textContent = PHASES[phase];
+  popupText.textContent = text || "";
+  popupHint.textContent = hint || "";
+}
+
 if (canListen || canSpeak) { $("voice-row").hidden = false; $("voice-hint").hidden = false; }
-if (canListen) { micBtn.hidden = false; convBtn.hidden = false; }
+if (canListen) convBtn.hidden = false;
 if (canSpeak) {
   speakLast.hidden = false;
   $("speak-label").hidden = false;
@@ -348,6 +358,7 @@ function listenOnce() {
       text = heard;
       msgInput.value = (base + heard).slice(0, 1000);
       updateCounter();
+      popupText.textContent = heard; // what is being heard, live
     };
     rec.onerror = (e) => { error = e.error === "aborted" ? "" : e.error; };
     rec.onend = () => { recognizer = null; resolve({ text: text.trim(), error }); };
@@ -356,32 +367,14 @@ function listenOnce() {
 }
 
 function voiceUi() {
-  const dictating = Boolean(recognizer) && !conv.active;
-  micBtn.setAttribute("aria-pressed", dictating ? "true" : "false");
-  micBtn.textContent = dictating ? "Stop" : "Speak";
-  micBtn.disabled = conv.active;
   convBtn.setAttribute("aria-pressed", conv.active ? "true" : "false");
-  convBtn.textContent = conv.active ? "End voice conversation" : "Voice conversation";
-  convBtn.disabled = Boolean(recognizer) && !conv.active;
-}
-
-// Dictation: fills the question box and stops. Nothing is sent until the user presses Ask.
-async function dictate() {
-  setVoiceMsg("Listening...");
-  const pending = listenOnce();
-  voiceUi();
-  const { text, error } = await pending;
-  voiceUi();
-  if (error === "no-speech") setVoiceMsg("Nothing was heard. Press Speak and try again.");
-  else if (error) setVoiceMsg(VOICE_ERRORS[error] || `Voice input stopped (${error}).`);
-  else setVoiceMsg(text ? "Check the text, then press Ask." : "");
-  msgInput.focus();
+  popup.hidden = !conv.active;
 }
 
 // A spoken question waits briefly so it can be cancelled before it costs a model call.
 function graceToSend(text) {
   return new Promise((resolve) => {
-    setVoiceMsg(`Sending: "${text}" (press Cancel or Escape to discard)`);
+    setPhase("sending", text, "Press Cancel or Escape to discard.");
     voiceCancel.hidden = false;
     const timer = setTimeout(() => finish(true), SEND_GRACE_MS);
     function finish(send) {
@@ -406,7 +399,7 @@ async function converse() {
   let ending = "";
   voiceUi();
   while (alive() && conv.turns < MAX_VOICE_TURNS) {
-    setVoiceMsg("Listening... say \"stop\" to end, or \"repeat\" to hear the last answer again.");
+    setPhase("listening", "", "Say your question. Say \"stop\" to end, or \"repeat\" to hear the last answer again.");
     const heard = listenOnce();
     voiceUi();
     const { text, error } = await heard;
@@ -423,7 +416,7 @@ async function converse() {
     clearQuestionBox();
     if (command === "cancel") { setVoiceMsg("Discarded."); continue; }
     if (command === "repeat") {
-      if (lastAnswer) await speakAsync(lastAnswer);
+      if (lastAnswer) { setPhase("speaking", "", "Say \"stop\" or press End to stop."); await speakAsync(lastAnswer); }
       continue;
     }
     msgInput.value = text.slice(0, 1000);
@@ -433,10 +426,11 @@ async function converse() {
     clearQuestionBox();
     if (!send) { setVoiceMsg("Discarded."); continue; }
     conv.turns += 1;
-    setVoiceMsg("Thinking...");
+    setPhase("thinking", text, "");
     const answer = await ask(text);
     if (!alive()) break;
     if (answer === null) { ending = "That question could not be answered, so the voice conversation paused."; break; }
+    setPhase("speaking", "", "Say \"stop\" or press End to stop.");
     await speakAsync(answer);
   }
   if (alive() && conv.turns >= MAX_VOICE_TURNS) ending = `Voice conversation ended after ${MAX_VOICE_TURNS} questions. Start it again to continue.`;
@@ -455,9 +449,9 @@ function endConversation() {
   stopSpeaking();
 }
 
-micBtn.addEventListener("click", () => { if (recognizer) recognizer.stop(); else dictate(); });
-convBtn.addEventListener("click", () => { if (conv.active) endConversation(); else converse(); });
+convBtn.addEventListener("click", () => { if (conv.active) endConversation(); else converse(); }); // one click starts talking
 voiceCancel.addEventListener("click", () => { if (pendingCancel) pendingCancel(); });
+$("voice-end").addEventListener("click", endConversation);
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   if (pendingCancel) pendingCancel();

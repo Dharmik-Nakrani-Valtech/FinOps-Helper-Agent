@@ -204,8 +204,7 @@
         <div id="log" aria-live="polite"></div>
         <form class="ask" id="chat-form">
           <input id="msg" maxlength="1000" placeholder="Ask a cost question..." autocomplete="off" aria-label="Your question">
-          <button type="button" id="mic" aria-pressed="false" title="Dictate your question; nothing is sent until you press Ask" hidden>Speak</button>
-          <button type="button" id="voice-conv" aria-pressed="false" title="Hands-free: ask by voice and hear the answers" hidden>Voice conversation</button>
+          <button type="button" id="voice-conv" aria-pressed="false" title="Ask by voice and hear the answers" hidden>&#127908; Voice</button>
           <button class="primary" id="send">Ask</button>
         </form>
         <div class="voice" id="voice-row" hidden>
@@ -216,12 +215,11 @@
           </span>
           <button type="button" id="speak-last" hidden>Read last answer</button>
           <button type="button" id="speak-stop" hidden>Stop reading</button>
-          <button type="button" id="voice-cancel" hidden>Cancel</button>
           <span id="voice-msg" class="hint" aria-live="polite"></span>
         </div>
         <div class="counter" id="counter"></div>
         <div class="hint">Answers come only from your billing export, the Recommender API and Asset Inventory, and cite their source and time range. Savings are the API's own estimates.</div>
-        <div class="hint" id="voice-hint" hidden>Voice: "Speak" fills the box with what you say so you can check it before pressing Ask. "Voice conversation" is hands-free: it listens, sends your question after a short pause in which you can press Cancel or Escape, reads the answer aloud and listens again; say "stop" to end, "cancel" to discard a question or "repeat" to hear the last answer again. It ends by itself after 10 questions or when nothing is heard. Each spoken question is a model call. Speech recognition is done by your browser's speech service, which in some browsers (Chrome, for example) sends the audio to the browser vendor's cloud. Do not speak confidential details if that is not acceptable. This app never receives or stores audio.</div>
+        <div class="hint" id="voice-hint" hidden>Voice: press "Voice" and just talk. A popup shows when it is listening; it sends your question after a short pause in which you can press Cancel or Escape to discard it, reads the answer aloud and listens again. Say "stop" to end, "cancel" to discard a question or "repeat" to hear the last answer again. It ends by itself after 10 questions or when nothing is heard. Each spoken question is a model call. Speech recognition is done by your browser's speech service, which in some browsers (Chrome, for example) sends the audio to the browser vendor's cloud. Do not speak confidential details if that is not acceptable. This app never receives or stores audio.</div>
       </div>
     </section>
 
@@ -254,6 +252,25 @@
       </div>
     </section>
   </main>
+  <!-- Voice assistant popup: outside the tabs so it stays visible while listening -->
+    <div id="voice-popup" class="voice-popup" role="dialog" aria-label="Voice assistant" aria-live="polite" hidden>
+      <div class="voice-icon" id="voice-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="40" height="40" fill="currentColor" focusable="false">
+          <path class="i-mic" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/>
+          <path class="i-speaker" d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.06a7 7 0 0 1 0 13.48v2.06a9 9 0 0 0 0-17.6z"/>
+          <circle class="i-dot i-dot1" cx="5" cy="12" r="2"/><circle class="i-dot i-dot2" cx="12" cy="12" r="2"/><circle class="i-dot i-dot3" cx="19" cy="12" r="2"/>
+        </svg>
+      </div>
+      <div class="voice-popup-body">
+        <strong id="voice-phase">Listening</strong>
+        <div id="voice-popup-text" class="voice-popup-text"></div>
+        <div id="voice-popup-hint" class="hint"></div>
+      </div>
+      <div class="voice-popup-actions">
+        <button type="button" id="voice-cancel" hidden>Cancel</button>
+        <button type="button" id="voice-end">End</button>
+      </div>
+    </div>
   <div id="tip" role="tooltip" hidden></div>
   <script src="{% static 'chat/app.js' %}"></script>
 </body>

@@ -692,24 +692,29 @@ def _voice_block() -> str:
 
 def test_chat_page_has_voice_controls_hidden_until_the_browser_supports_them(client):
     html = client.get("/").content.decode()
-    ids = ("mic", "voice-conv", "speak-toggle", "speak-last", "speak-stop", "voice-cancel")
-    for name in (*ids, "voice-select", "voice-rate", "voice-msg", "voice-hint"):
+    ids = ("voice-conv", "speak-toggle", "speak-last", "speak-stop", "voice-cancel", "voice-end", "voice-popup")
+    for name in (*ids, "voice-select", "voice-rate", "voice-msg", "voice-hint", "voice-icon", "voice-phase"):
         assert f'id="{name}"' in html
-    for name in ("mic", "voice-conv", "speak-last", "voice-cancel"):  # shown by the script only when the browser can
-        assert f'id="{name}"' in html and html.split(f'id="{name}"')[1].split(">")[0].count("hidden") == 1
+    assert 'id="mic"' not in html  # no separate dictation button: one Voice button starts the conversation
+    for name in ("voice-conv", "speak-last", "voice-cancel", "voice-popup"):  # the script shows them when it can
+        assert html.split(f'id="{name}"')[1].split(">")[0].count("hidden") == 1
     assert "never receives or stores audio" in html and "10 questions" in html
 
 
-def test_dictation_never_sends_and_a_spoken_question_always_waits_to_be_cancelled():
+def test_a_spoken_question_always_waits_to_be_cancelled_before_it_is_sent():
     voice = _voice_block()
-    dictate = voice[voice.index("async function dictate()") : voice.index("// A spoken question waits")]
-    assert "ask(" not in dictate and "post(" not in dictate  # dictation only fills the box
-    assert "fetch(" not in voice and "post(" not in voice and "innerHTML" not in voice
+    assert "dictate" not in voice and "fetch(" not in voice and "post(" not in voice and "innerHTML" not in voice
     converse = voice[voice.index("async function converse()") : voice.index("function endConversation()")]
     assert converse.index("await graceToSend(") < converse.index("await ask(")  # the grace period comes first
     assert converse.count("ask(") == 1 and "alive()" in converse
+    for phase in ("listening", "sending", "thinking", "speaking"):  # the popup shows every phase
+        assert f'setPhase("{phase}"' in converse or phase == "sending"  # sending is set in graceToSend
+    assert 'setPhase("sending"' in voice
 
 
+def test_voice_popup_sits_outside_the_tabs_so_it_stays_visible(client):
+    html = client.get("/").content.decode()
+    assert html.index('id="voice-popup"') > html.index('id="tab-connection"')
 def test_voice_conversation_is_bounded():
     voice = _voice_block()
     assert "const MAX_VOICE_TURNS = 10;" in voice and "const MAX_SILENCES = 2;" in voice
