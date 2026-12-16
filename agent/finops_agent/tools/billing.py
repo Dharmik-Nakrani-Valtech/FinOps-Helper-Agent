@@ -9,7 +9,17 @@ from google.cloud import bigquery
 
 from ..audit import mask_text
 from ..config import Settings, load_settings
-from ..models import CostRow, CostSummaryResult, CostTrendResult, TimeRange, ToolError, TrendRow
+from ..models import (
+    ChangeBreakdown,
+    Contributor,
+    CostChangeResult,
+    CostRow,
+    CostSummaryResult,
+    CostTrendResult,
+    TimeRange,
+    ToolError,
+    TrendRow,
+)
 from ._runner import render_sql, run_query
 
 MAX_RANGE_DAYS = 92
@@ -25,6 +35,13 @@ _GROUP_EXPRS = {
 }
 PERIODS = ("last_month", "last_7_days", "last_30_days", "month_to_date")
 WINDOWS = {"week_over_week": 7, "month_over_month": 30}
+
+# explain_cost_change: filter on one dimension, break the change down by the other two.
+_BREAKDOWNS = {"service": ("sku", "project"), "project": ("service", "sku"), "sku": ("service", "project")}
+_DIMENSION_NAMES = {"service": "service", "project": "project", "sku": "SKU"}
+EXPLAIN_TOP = 5  # contributors returned per breakdown
+EXPLAIN_FETCH = 25  # rows read per query; totals come from a window function, so they cover every row
+VALUE_MAX_LEN = 200
 
 
 def _today() -> date:
@@ -224,4 +241,112 @@ def get_cost_trend(group_by: str, window: str = "week_over_week", label_key: str
         rows=trend_rows,
         truncated=len(rows) > MAX_ROWS,
         bytes_billed=billed,
+    ).model_dump(mode="json")
+
+
+def explain_cost_change(group_by: str, group_value: str, window: str = "week_over_week") -> dict[str, Any]:
+    """Where a cost change came from: the change of ONE service, project or SKU, broken down by the other dimensions.
+
+    Compares the latest complete window with the previous one. Use after get_cost_trend or get_top_cost_drivers
+    has shown which group changed.
+
+    Args:
+        group_by: What group_value is: "service", "project" or "sku".
+        group_value: The exact name as the cost tools returned it (for example "Compute Engine").
+        window: "week_over_week" (7 days vs prior 7) or "month_over_month" (30 days vs prior 30).
+
+    Returns, per breakdown dimension and currency, the totals and the top contributors with their change and share
+    of the total change, plus plain `facts` sentences. It shows what contributed, not why it happened.
+    """
+    days = WINDOWS.get(window)
+    if days is None:
+        return _err("INVALID_PARAM", f"window must be one of {sorted(WINDOWS)}")
+    if group_by not in _BREAKDOWNS:
+        return _err("INVALID_PARAM", f"group_by must be one of {sorted(_BREAKDOWNS)}")
+    value = group_value.strip() if isinstance(group_value, str) else ""
+    if not value or len(value) > VALUE_MAX_LEN or any(ord(ch) < 32 for ch in value):
+        return _err("INVALID_PARAM", f"group_value must be 1 to {VALUE_MAX_LEN} printable characters")
+    settings = load_settings()
+    today = _today()
+    cur_start, cur_end = today - timedelta(days=days), today
+    prev_start, prev_end = cur_start - timedelta(days=days), cur_start
+    # A project ID is logged under the key the audit log masks; service and SKU names are product names.
+    audit_value = {"project": value} if group_by == "project" else {"group_value": value}
+    breakdowns: list[ChangeBreakdown] = []
+    facts: list[str] = []
+    billed_total = 0
+    for dimension in _BREAKDOWNS[group_by]:
+        params = [
+            bigquery.ScalarQueryParameter("cur_start", "TIMESTAMP", _ts(cur_start)),
+            bigquery.ScalarQueryParameter("cur_end", "TIMESTAMP", _ts(cur_end)),
+            bigquery.ScalarQueryParameter("prev_start", "TIMESTAMP", _ts(prev_start)),
+            bigquery.ScalarQueryParameter("prev_end", "TIMESTAMP", _ts(prev_end)),
+            bigquery.ScalarQueryParameter("filter_value", "STRING", value),
+            bigquery.ScalarQueryParameter("row_limit", "INT64", EXPLAIN_FETCH),
+        ]
+        outcome = run_query(
+            tool="explain_cost_change",
+            settings=settings,
+            sql=render_sql("cost_drilldown", settings, "prev_start", _GROUP_EXPRS[dimension], _GROUP_EXPRS[group_by]),
+            params=params,
+            audit_params={
+                "group_by": group_by,
+                "dimension": dimension,
+                "window": window,
+                "current_start": cur_start,
+                "previous_start": prev_start,
+                **audit_value,
+            },
+        )
+        if isinstance(outcome, ToolError):
+            return outcome.model_dump(mode="json")
+        rows, billed = outcome
+        billed_total += billed
+        by_currency: dict[str, list[Any]] = {}
+        for r in rows:
+            by_currency.setdefault(str(r["currency"]), []).append(r)
+        for currency, currency_rows in sorted(by_currency.items()):
+            total_cur = float(currency_rows[0]["total_current"] or 0)
+            total_prev = float(currency_rows[0]["total_previous"] or 0)
+            total_change = total_cur - total_prev
+            contributors = []
+            for r in currency_rows[:EXPLAIN_TOP]:
+                cur, prev = float(r["current_cost"] or 0), float(r["previous_cost"] or 0)
+                contributors.append(
+                    Contributor(
+                        group_key=str(r["group_key"]),
+                        current_cost=cur,
+                        previous_cost=prev,
+                        change=cur - prev,
+                        share_of_change_pct=None if total_change == 0 else (cur - prev) / total_change * 100,
+                    )
+                )
+            breakdowns.append(
+                ChangeBreakdown(
+                    dimension=dimension,
+                    currency=currency,
+                    total_current=total_cur,
+                    total_previous=total_prev,
+                    total_change=total_change,
+                    contributors=contributors,
+                )
+            )
+            top = contributors[0]
+            if top.share_of_change_pct is not None:
+                facts.append(
+                    f"{group_by} '{value}' changed {total_change:+,.2f} {currency} in total; "
+                    f"{_DIMENSION_NAMES[dimension]} '{top.group_key}' contributed {top.change:+,.2f} {currency} "
+                    f"({top.share_of_change_pct:.0f}% of the change)."
+                )
+    if not breakdowns:
+        return _err("NO_DATA", f"No cost was found for {group_by} '{value}' in either window.")
+    return CostChangeResult(
+        data_source=_source(settings),
+        group_by=group_by,
+        group_value=value,
+        current_range=TimeRange(start=cur_start.isoformat(), end=cur_end.isoformat()),
+        previous_range=TimeRange(start=prev_start.isoformat(), end=prev_end.isoformat()),
+        breakdowns=breakdowns,
+        facts=facts,
+        bytes_billed=billed_total,
     ).model_dump(mode="json")

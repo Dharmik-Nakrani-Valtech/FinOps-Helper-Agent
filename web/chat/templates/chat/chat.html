@@ -25,6 +25,7 @@
     {% if perms.chat.view_dashboard %}
     <button role="tab" id="tabbtn-overview" aria-controls="tab-overview" data-tab="overview">Overview</button>
     <button role="tab" id="tabbtn-recs" aria-controls="tab-recs" data-tab="recs">Recommendations</button>
+    <button role="tab" id="tabbtn-checks" aria-controls="tab-checks" data-tab="checks">Checks</button>
     <button role="tab" id="tabbtn-resources" aria-controls="tab-resources" data-tab="resources">Resources</button>
     <button role="tab" id="tabbtn-metrics" aria-controls="tab-metrics" data-tab="metrics">Metrics</button>
     {% endif %}
@@ -75,6 +76,7 @@
       <div id="ov-msg" class="hint" aria-live="polite"></div>
       <div id="ov-body">
         <div id="kpis" class="kpis"></div>
+        <div class="card" id="forecast-card"><h2>Month-end forecast</h2><div id="forecast-body"></div></div>
         <div class="card"><h2>Top cost drivers</h2><div id="chart-spend"></div></div>
         <div class="card"><h2>Change vs previous period</h2><div id="chart-trend"></div></div>
       </div>
@@ -90,6 +92,37 @@
         <div id="recs-table"></div>
         <div id="recs-checked"></div>
         <div class="hint">All active recommendations from every supported Google Recommender that applies to this project (Compute, Cloud SQL, Cloud Run, GKE, BigQuery, Cloud Storage and more). Savings are the API's own 30-day projections; blank means the API gave none, as for security or reliability advice. Dismissed or already-applied items are not shown.</div>
+      </div>
+    </section>
+
+    <!-- Checks: standard FinOps rules, decided in code (no LLM, no model cost) -->
+    <section role="tabpanel" id="tab-checks" aria-labelledby="tabbtn-checks" hidden>
+      <div class="card" id="checks">
+        <h2>FinOps checks <span id="checks-total" class="badge"></span></h2>
+        <div class="filters">
+          <div><label for="checks-group">Checks</label>
+            <select id="checks-group">
+              <option value="all" selected>All checks</option>
+              <option value="labels">Labels and cost allocation</option>
+              <option value="utilization">Low utilization (VMs, Cloud SQL)</option>
+              <option value="spend">Spend increases</option>
+            </select></div>
+          <div><label for="checks-severity">Severity</label>
+            <select id="checks-severity">
+              <option value="" selected>All</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select></div>
+          <button class="primary" id="checks-load">Run checks</button>
+          <button id="report-download">Download executive summary (.md)</button>
+        </div>
+        <div id="report-msg" class="hint" aria-live="polite"></div>
+        <div id="checks-msg" class="hint" aria-live="polite"></div>
+        <div id="checks-table"></div>
+        <div id="checks-details"></div>
+        <div id="checks-history"></div>
+        <div class="hint">Fixed rules run in code over your inventory, Cloud Monitoring and billing export; no AI model is involved. A finding is something to review with the resource owner, not a savings estimate. Thresholds are listed under "What was checked" and are set by the deployment.</div>
       </div>
     </section>
 
@@ -197,6 +230,13 @@
         </ul>
         <div id="onboard-msg" class="hint"></div>
         <div class="hint">Nothing secret is entered or stored. Access uses short-lived impersonated credentials and is read-only.</div>
+      </div>
+      <div class="card" id="rules-card">
+        <h2>Rule settings for this project</h2>
+        <p class="hint">What the Checks tab and the AI advisor flag for the connected project. Leave a box empty to use the deployment default shown in it. Required labels: comma-separated label keys, up to 5. Saved per project and applied to every user; not approved Valtech values until your FinOps owner confirms them.</p>
+        <div class="grid3" id="rules-fields"></div>
+        <p><button class="primary" id="rules-save">Save rule settings</button> <button id="rules-reset">Use deployment defaults</button></p>
+        <div id="rules-msg" class="hint" aria-live="polite"></div>
       </div>
     </section>
   </main>

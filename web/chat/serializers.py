@@ -5,6 +5,7 @@ from rest_framework import serializers
 from finops_agent.config import PROJECT_ID_RE, SA_EMAIL_RE, TABLE_RE
 from finops_agent.tools.assets import ASSET_TYPES, MAX_INVENTORY
 from finops_agent.tools.billing import PERIODS, WINDOWS
+from finops_agent.tools.checks import CHECK_GROUPS
 from finops_agent.tools.metrics import MAX_DAYS, METRICS
 
 MAX_MESSAGE_LEN = 1000
@@ -60,7 +61,19 @@ class InventoryQuerySerializer(serializers.Serializer):
     limit = serializers.IntegerField(min_value=1, max_value=MAX_INVENTORY, default=MAX_INVENTORY)
 
 
+class ChecksQuerySerializer(serializers.Serializer):
+    check_group = serializers.ChoiceField(choices=list(CHECK_GROUPS), default="all")
+
+
 class MetricsQuerySerializer(serializers.Serializer):
     metric = serializers.ChoiceField(choices=list(METRICS), default="vm_cpu")
     days = serializers.IntegerField(min_value=1, max_value=MAX_DAYS, default=7)
     limit = serializers.IntegerField(min_value=1, max_value=50, default=20)
+
+
+class ReportQuerySerializer(serializers.Serializer):
+    """The summary takes no parameters: it always covers the same fixed sections."""
+
+
+class ForecastQuerySerializer(serializers.Serializer):
+    """The forecast takes no parameters."""

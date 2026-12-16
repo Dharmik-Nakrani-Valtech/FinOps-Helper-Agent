@@ -164,3 +164,9 @@ body.login-page .brand { margin-bottom: .75rem; }
 body.login-page .brand h1 { font-size: 1.3rem; margin: 0; font-family: Cambria, Georgia, serif; color: var(--ink); }
 body.login-page .brand .tagline { color: var(--muted); }
 body.login-page button.primary { width: 100%; margin-top: .4rem; padding: .6rem; }
+
+.sev { display: inline-block; font-size: .72rem; font-weight: 600; padding: .1rem .5rem; border-radius: 999px; text-transform: capitalize; }
+.sev-high { background: var(--err-bg); color: var(--err); }
+.sev-medium { background: var(--warn-bg); color: var(--warn); }
+.sev-low { background: var(--line); color: var(--muted); }
+#checks-table td { vertical-align: top; }

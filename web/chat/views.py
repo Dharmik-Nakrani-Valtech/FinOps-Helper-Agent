@@ -15,20 +15,28 @@ from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
-from finops_agent.config import Settings, make_settings, model_name, use_settings
+from finops_agent.config import Settings, load_settings, make_settings, model_name, use_settings
+from finops_agent import rules
+from finops_agent.audit import mask_project_id
 from finops_agent.onboarding import check_connectivity
+from finops_agent.report import build_executive_summary
 from finops_agent.tools.assets import find_resources, get_inventory
 from finops_agent.tools.billing import get_cost_trend, get_top_cost_drivers
+from finops_agent.tools.checks import run_finops_checks
+from finops_agent.tools.forecast import forecast_month_end
 from finops_agent.tools.metrics import get_resource_metrics
 from finops_agent.tools.recommender import NO_COMPUTE_NOTE, list_all_recommendations
 
-from . import agent_client
-from .models import SharedConnection
+from . import agent_client, history
+from .models import RuleSettings, SharedConnection
 from .serializers import (
     ChatSerializer,
+    ChecksQuerySerializer,
+    ForecastQuerySerializer,
     InventoryQuerySerializer,
     MetricsQuerySerializer,
     OnboardSerializer,
+    ReportQuerySerializer,
     ResourcesQuerySerializer,
     SpendQuerySerializer,
     TrendQuerySerializer,
@@ -97,6 +105,18 @@ class DashboardThrottle(UserRateThrottle):
     """Rate limit for dashboard data."""
 
     scope = "dashboard"
+
+
+class ChecksThrottle(UserRateThrottle):
+    """Rate limit for rule checks: each run makes several billing, inventory and monitoring calls."""
+
+    scope = "checks"
+
+
+class ReportThrottle(UserRateThrottle):
+    """Rate limit for the executive summary: each one runs every dashboard data source."""
+
+    scope = "report"
 
 
 def _default_connection() -> Settings | None:
@@ -171,6 +191,18 @@ def _session_settings(request: Request) -> Settings | None:
     return _deployment_connection()
 
 
+def _rule_overrides(settings: Settings) -> dict[str, Any]:
+    """The threshold overrides saved for this project; empty when none, or when a stored value no longer validates."""
+    row = RuleSettings.objects.filter(project_id=settings.customer_project_id).first()
+    if row is None:
+        return {}
+    try:
+        return rules.parse_overrides(row.overrides)
+    except ValueError:
+        logger.warning("ignoring invalid stored rule settings for %s", mask_project_id(settings.customer_project_id))
+        return {}
+
+
 class OnboardView(APIView):
     """Check the connection to a project and keep it in the user's session."""
 
@@ -226,7 +258,8 @@ class ChatView(APIView):
             )
         session_id = request.session.setdefault("chat_session_id", str(uuid.uuid4()))
         try:
-            answer = agent_client.ask(settings, str(request.user.pk), session_id, ser.validated_data["message"])
+            with rules.use_threshold_overrides(_rule_overrides(settings)):
+                answer = agent_client.ask(settings, str(request.user.pk), session_id, ser.validated_data["message"])
         except Exception as exc:
             return Response({"ok": False, "message": _chat_failure_message(exc)}, status=502)
         return Response({"ok": True, "answer": answer.text, "sources": answer.sources, "agent": answer.agent})
@@ -339,7 +372,7 @@ class _DashboardView(APIView):
                 },
                 status=409,
             )
-        with use_settings(settings):
+        with use_settings(settings), rules.use_threshold_overrides(_rule_overrides(settings)):
             result = self.fetch(dict(ser.validated_data))
         if not result.get("ok"):
             return _tool_error(result)
@@ -417,3 +450,103 @@ class MetricsView(_DashboardView):
 
     def fetch(self, params: dict[str, Any]) -> dict[str, Any]:
         return get_resource_metrics(params["metric"], params["days"], params["limit"])
+
+
+class ChecksView(_DashboardView):
+    """Standard FinOps rule findings (labels, low utilization, spend spikes), computed in code. No LLM."""
+
+    throttle_classes = [ChecksThrottle]
+    query_serializer = ChecksQuerySerializer
+
+    def fetch(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = run_finops_checks(params["check_group"])
+        history.record_run(load_settings().customer_project_id, result, "dashboard")
+        return result
+
+    def decorate(self, result: dict[str, Any]) -> dict[str, Any]:
+        counts = {"high": 0, "medium": 0, "low": 0}
+        for finding in result["findings"]:
+            counts[finding["severity"]] += 1
+        result["counts"] = counts
+        return result
+
+
+class ReportView(_DashboardView):
+    """Executive summary as markdown, assembled in code from spend, trend, rule findings and recommendations."""
+
+    throttle_classes = [ReportThrottle]
+    query_serializer = ReportQuerySerializer
+
+    def fetch(self, params: dict[str, Any]) -> dict[str, Any]:
+        return build_executive_summary()
+
+
+class RuleSettingsView(APIView):
+    """Rule thresholds for the connected project. Anyone with dashboard access reads; connecting a project is
+    required to change them, because they decide what the checks flag for every user of that project."""
+
+    throttle_classes = [DashboardThrottle]
+
+    def get_permissions(self) -> list[BasePermission]:
+        return [(CanConnect if self.request.method == "PUT" else CanViewDashboard)()]
+
+    def _fields(self, overrides: dict[str, Any]) -> list[dict[str, Any]]:
+        base = rules.base_thresholds().as_dict()
+        return [
+            {"key": k, "default": base[k], "value": overrides.get(k), "overridden": k in overrides}
+            for k in rules.OVERRIDABLE
+        ]
+
+    def get(self, request: Request) -> Response:
+        settings = _session_settings(request)
+        if settings is None:
+            return Response({"ok": False, "message": "No project is connected."}, status=409)
+        try:
+            return Response({"ok": True, "fields": self._fields(_rule_overrides(settings))})
+        except ValueError as exc:  # the deployment's own FINOPS_* variables are invalid
+            return Response({"ok": False, "message": str(exc)}, status=502)
+
+    def put(self, request: Request) -> Response:
+        settings = _session_settings(request)
+        if settings is None:
+            return Response({"ok": False, "message": "No project is connected."}, status=409)
+        try:
+            overrides = rules.parse_overrides(request.data.get("overrides") if hasattr(request.data, "get") else None)
+        except ValueError as exc:
+            return Response({"ok": False, "message": str(exc)}, status=400)
+        if overrides:
+            RuleSettings.objects.update_or_create(
+                project_id=settings.customer_project_id,
+                defaults={"overrides": overrides, "updated_by": request.user.get_username()},
+            )
+        else:
+            RuleSettings.objects.filter(project_id=settings.customer_project_id).delete()
+        logger.info(
+            "rule settings changed project=%s user=%s keys=%s",
+            mask_project_id(settings.customer_project_id),
+            request.user.pk,
+            sorted(overrides),
+        )
+        return Response({"ok": True, "fields": self._fields(overrides)})
+
+
+class ForecastView(_DashboardView):
+    """Straight-line month-end projection computed in code from the billing export. No LLM."""
+
+    query_serializer = ForecastQuerySerializer
+
+    def fetch(self, params: dict[str, Any]) -> dict[str, Any]:
+        return forecast_month_end()
+
+
+class HistoryView(APIView):
+    """Stored check runs for the connected project, newest first, with what is new or resolved in each."""
+
+    permission_classes = [CanViewDashboard]
+    throttle_classes = [DashboardThrottle]
+
+    def get(self, request: Request) -> Response:
+        settings = _session_settings(request)
+        if settings is None:
+            return Response({"ok": False, "message": "No project is connected."}, status=409)
+        return Response({"ok": True, "runs": history.summarize(settings.customer_project_id)})

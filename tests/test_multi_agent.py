@@ -122,12 +122,15 @@ def test_team_structure_covers_every_tool_exactly_once():
             "get_cost_summary",
             "get_top_cost_drivers",
             "get_cost_trend",
+            "explain_cost_change",
+            "forecast_month_end",
             "get_inventory",
             "find_resources",
             "get_resource_metrics",
             "list_all_recommendations",
             "list_idle_resources",
             "list_recommendations",
+            "run_finops_checks",
         ]
     )
     for agent in root.sub_agents:

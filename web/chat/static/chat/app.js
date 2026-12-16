@@ -201,7 +201,8 @@ $("connect").addEventListener("click", async () => {
   if (status === 200 && data.ok) {
     setStep("step-imp", "ok"); setStep("step-dry", "ok");
     $("conn-badge").textContent = "connected"; $("conn-badge").className = "badge ok";
-    loaded.overview = loaded.recs = loaded.resources = loaded.metrics = false; // new project: reload every view
+    loaded.overview = loaded.recs = loaded.checks = loaded.resources = loaded.metrics = loaded.rules = false; // new project: reload every view
+    if (!$("tab-connection").hidden) { loaded.rules = true; loadRuleSettings(); }
     showTab("overview");
     msg.textContent = data.message + (data.estimated_bytes_scanned != null ? ` (dry-run would scan ${data.estimated_bytes_scanned} bytes)` : "");
   } else if (status === 422 && data.step) {
@@ -309,6 +310,145 @@ $("recs-load").addEventListener("click", async () => {
   btn.disabled = false;
 });
 
+/* ---------- checks (fixed rules in code, no LLM) ---------- */
+const SEVERITY_ORDER = { high: 0, medium: 1, low: 2 };
+let checksData = null;
+
+function renderChecks() {
+  const table = $("checks-table");
+  table.replaceChildren();
+  $("checks-details").replaceChildren();
+  const data = checksData;
+  if (!data) return;
+  const c = data.counts;
+  $("checks-total").textContent = data.findings.length
+    ? `${c.high} high, ${c.medium} medium, ${c.low} low`
+    : "no findings";
+  const wanted = $("checks-severity").value;
+  const findings = data.findings
+    .filter((f) => !wanted || f.severity === wanted)
+    .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
+  const notes = [];
+  if (!findings.length) {
+    notes.push(data.findings.length
+      ? "No findings with this severity."
+      : `No findings: the ${data.rules_run.length} rule(s) that ran (${data.rules_run.join(", ") || "none"}) found nothing to flag.`);
+  } else {
+    const t = el("table", "data-table");
+    const head = el("tr");
+    ["Severity", "Rule", "Finding", "Resource", "Confidence", "What to do", ""].forEach((h) => head.append(el("th", null, h)));
+    t.append(head);
+    findings.forEach((f) => {
+      const tr = el("tr");
+      const sev = el("td");
+      sev.append(el("span", `sev sev-${f.severity}`, f.severity));
+      tr.append(sev);
+      tr.append(el("td", null, f.rule_id));
+      const what = el("td");
+      what.append(el("strong", null, f.title));
+      f.evidence.forEach((line) => what.append(el("div", "hint", line)));
+      tr.append(what);
+      tr.append(el("td", null, f.resource || ""));
+      tr.append(el("td", null, f.confidence));
+      tr.append(el("td", null, f.recommended_action));
+      const act = el("td");
+      if (TABS.includes("chat")) {
+        const b = el("button", null, "Explain");
+        b.addEventListener("click", () => ask(`Explain this finding and what to check before acting on it: ${f.title}. ${f.evidence.join(" ")}`.slice(0, 1000)));
+        act.append(b);
+      }
+      tr.append(act);
+      t.append(tr);
+    });
+    table.append(t);
+  }
+  data.skipped.forEach((s) => notes.push(`Not checked (${s.rule_ids.join(", ")}): ${s.message}`));
+  data.limitations.forEach((l) => notes.push(l));
+  notes.push(`Source: ${data.data_source}`);
+  setLines($("checks-msg"), notes);
+  const det = el("details", "chart-table");
+  det.append(el("summary", null, `What was checked (${data.rules_run.length} rule(s))`));
+  const th = el("table", "data-table");
+  Object.entries(data.thresholds).forEach(([k, v]) => {
+    const tr = el("tr");
+    tr.append(el("td", null, k));
+    tr.append(el("td", "num", Array.isArray(v) ? v.join(", ") : String(v)));
+    th.append(tr);
+  });
+  det.append(el("div", "hint", `Rules that ran: ${data.rules_run.join(", ") || "none"}. Thresholds used:`));
+  det.append(th);
+  $("checks-details").append(det);
+}
+
+/* History of stored full runs: counts, and what is new or resolved against the run before. */
+async function loadHistory() {
+  const box = $("checks-history");
+  const { status, data } = await getJson("/api/dashboard/history");
+  box.replaceChildren();
+  if (status !== 200 || !data.ok || !data.runs.length) return;
+  const det = el("details", "chart-table");
+  det.append(el("summary", null, `History (${data.runs.length} stored run(s))`));
+  const t = el("table", "data-table");
+  const head = el("tr");
+  ["When (UTC)", "Source", "High", "Medium", "Low", "New", "Resolved", "Not checked"].forEach((h) => head.append(el("th", null, h)));
+  t.append(head);
+  data.runs.forEach((r) => {
+    const tr = el("tr");
+    tr.append(el("td", null, r.ran_at.replace("T", " ").slice(0, 16)));
+    tr.append(el("td", null, r.source));
+    [r.counts.high, r.counts.medium, r.counts.low].forEach((n) => tr.append(el("td", "num", String(n))));
+    tr.append(el("td", "num", r.new === null ? "" : String(r.new)));
+    tr.append(el("td", "num", r.resolved === null ? "" : String(r.resolved)));
+    tr.append(el("td", null, r.skipped_rules.join(", ")));
+    t.append(tr);
+  });
+  det.append(t);
+  det.append(el("div", "hint", "Only full runs of all checks are stored (at most one an hour from the dashboard, plus scheduled runs). New and resolved compare each run with the one before it; rules that could not run are left out."));
+  box.append(det);
+}
+
+async function loadChecks() {
+  const btn = $("checks-load");
+  btn.disabled = true; $("checks-msg").textContent = "Running checks...";
+  const { status, data } = await getJson("/api/dashboard/checks", { check_group: $("checks-group").value });
+  if (status === 200 && data.ok) {
+    checksData = data;
+    renderChecks();
+    loadHistory();
+  } else {
+    checksData = null;
+    $("checks-table").replaceChildren(); $("checks-details").replaceChildren();
+    $("checks-total").textContent = "";
+    $("checks-msg").textContent = describeError(status, data);
+  }
+  btn.disabled = false;
+}
+
+/* Executive summary: built on the server from the same fixed tools; saved as a markdown file in the browser. */
+async function downloadReport() {
+  const btn = $("report-download");
+  btn.disabled = true; $("report-msg").textContent = "Building summary (reads billing, inventory, monitoring and recommendations)...";
+  const { status, data } = await getJson("/api/dashboard/report");
+  if (status === 200 && data.ok) {
+    const blob = new Blob([data.markdown], { type: "text/markdown;charset=utf-8" });
+    const a = el("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `finops-summary-${new Date().toISOString().slice(0, 10)}.md`;
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    $("report-msg").textContent = data.unavailable.length
+      ? `Saved. Not available in this summary: ${data.unavailable.join(", ")}.`
+      : "Saved.";
+  } else {
+    $("report-msg").textContent = describeError(status, data);
+  }
+  btn.disabled = false;
+}
+
+$("report-download").addEventListener("click", downloadReport);
+$("checks-load").addEventListener("click", loadChecks);
+$("checks-severity").addEventListener("change", renderChecks);
+
 /* ---------- tabs ---------- */
 // Only the tabs this user may open are rendered, so build the list from the page.
 const TABS = [...document.querySelectorAll("nav.tabs button[data-tab]")].map((b) => b.dataset.tab);
@@ -326,8 +466,10 @@ function showTab(name) {
   hideTip();
   if (name === "overview" && !loaded.overview) loadOverview();
   if (name === "recs" && !loaded.recs) { loaded.recs = true; $("recs-load").click(); }
+  if (name === "checks" && !loaded.checks) { loaded.checks = true; loadChecks(); }
   if (name === "resources" && !loaded.resources) { loaded.resources = true; loadInventory().then(loadResources); }
   if (name === "metrics" && !loaded.metrics) { loaded.metrics = true; loadMetrics(); }
+  if (name === "connection" && !loaded.rules) { loaded.rules = true; loadRuleSettings(); }
 }
 
 document.querySelectorAll("nav.tabs button").forEach((b, i, all) => {
@@ -528,13 +670,28 @@ function failureText(status, data) {
   return data && data.ok === false && data.message ? data.message : describeError(status, data);
 }
 
+function renderForecast({ status, data }) {
+  const box = $("forecast-body");
+  box.replaceChildren();
+  if (status !== 200 || !data.ok) { box.append(el("div", "hint", failureText(status, data))); return; }
+  data.rows.forEach((r) => {
+    box.append(el("div", null, r.summary));
+  });
+  const det = el("details", "chart-table");
+  det.append(el("summary", null, "How this is calculated"));
+  data.assumptions.forEach((a) => det.append(el("div", "hint", a)));
+  box.append(det);
+  box.append(el("div", "hint", `A straight-line projection, not a prediction. Source: ${data.data_source}`));
+}
+
 async function loadOverview() {
   const body = $("ov-body"), msg = $("ov-msg");
   body.classList.add("loading");
   msg.textContent = "Loading...";
-  const [spendRes, trendRes] = await Promise.all([
+  const [spendRes, trendRes, forecastRes] = await Promise.all([
     getJson("/api/dashboard/spend", { period: $("f-period").value, group_by: $("f-group").value, n: 10 }),
     getJson("/api/dashboard/trend", { window: $("f-window").value, group_by: $("f-group").value }),
+    getJson("/api/dashboard/forecast"),
   ]);
   body.classList.remove("loading");
   const spendOk = spendRes.status === 200 && spendRes.data.ok;
@@ -548,6 +705,7 @@ async function loadOverview() {
   loaded.overview = true;
   if (spendOk) { renderKpis(spendRes.data, trendOk ? trendRes.data : null); renderSpendChart(spendRes.data); }
   else { $("kpis").replaceChildren(); $("chart-spend").replaceChildren(el("div", "hint", failureText(spendRes.status, spendRes.data))); }
+  renderForecast(forecastRes);
   if (trendOk) renderTrendChart(trendRes.data);
   else { $("chart-trend").replaceChildren(el("div", "hint", failureText(trendRes.status, trendRes.data))); }
   msg.textContent = "";
@@ -811,3 +969,76 @@ $("m-days").addEventListener("change", loadMetrics);
 /* ---------- start ---------- */
 document.addEventListener("scroll", hideTip, true);
 showTab(document.body.dataset.start);
+
+
+/* ---------- per-project rule settings (Connection tab) ---------- */
+const RULE_LABELS = {
+  required_labels: "Required labels",
+  util_days: "Days of CPU history (1 to 14)",
+  idle_avg_cpu: "Idle: average CPU below (0 to 1)",
+  idle_peak_cpu: "Idle: peak CPU below (0 to 1)",
+  unlabeled_spend_pct: "Unlabeled spend share, % or more",
+  spike_pct: "Spend rise, % or more",
+  concentration_pct: "One service's share of spend, % or more",
+  credits_pct: "Credits as share of gross spend, % or more",
+  min_amount: "Minimum amount to flag (billing currency)",
+};
+
+function renderRuleFields(fields) {
+  const box = $("rules-fields");
+  box.replaceChildren();
+  fields.forEach((f) => {
+    const wrap = el("div");
+    const id = `rule-${f.key}`;
+    const label = el("label", null, RULE_LABELS[f.key] || f.key);
+    label.htmlFor = id;
+    const input = el("input");
+    input.id = id;
+    input.dataset.key = f.key;
+    input.autocomplete = "off";
+    const show = (v) => (Array.isArray(v) ? v.join(", ") : String(v));
+    input.placeholder = show(f.default);
+    if (f.overridden) input.value = show(f.value);
+    wrap.append(label, input);
+    box.append(wrap);
+  });
+}
+
+async function loadRuleSettings() {
+  const r = await fetch("/api/rule-settings", { credentials: "same-origin" });
+  let data = {};
+  try { data = await r.json(); } catch (_) { /* non-JSON error page */ }
+  if (r.status === 200 && data.ok) { renderRuleFields(data.fields); $("rules-msg").textContent = ""; }
+  else $("rules-msg").textContent = describeError(r.status, data);
+}
+
+async function saveRuleSettings(reset) {
+  const overrides = {};
+  if (!reset) {
+    for (const input of $("rules-fields").querySelectorAll("input")) {
+      const text = input.value.trim();
+      if (!text) continue;
+      overrides[input.dataset.key] = input.dataset.key === "required_labels"
+        ? text.split(",").map((x) => x.trim()).filter(Boolean)
+        : Number(text);
+    }
+  }
+  const r = await fetch("/api/rule-settings", {
+    method: "PUT",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
+    body: JSON.stringify({ overrides }),
+  });
+  let data = {};
+  try { data = await r.json(); } catch (_) { /* non-JSON error page */ }
+  if (r.status === 200 && data.ok) {
+    renderRuleFields(data.fields);
+    $("rules-msg").textContent = reset ? "Using deployment defaults." : "Saved. The next checks run uses these settings.";
+    loaded.checks = false;
+  } else {
+    $("rules-msg").textContent = describeError(r.status, data);
+  }
+}
+
+$("rules-save").addEventListener("click", () => saveRuleSettings(false));
+$("rules-reset").addEventListener("click", () => saveRuleSettings(true));

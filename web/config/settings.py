@@ -115,6 +115,8 @@ REST_FRAMEWORK = {
         "onboard": os.environ.get("FINOPS_ONBOARD_RATE", "5/min"),
         "recommendations": os.environ.get("FINOPS_RECOMMENDATIONS_RATE", "10/min"),
         "dashboard": os.environ.get("FINOPS_DASHBOARD_RATE", "60/min"),
+        "checks": os.environ.get("FINOPS_CHECKS_RATE", "6/min"),
+        "report": os.environ.get("FINOPS_REPORT_RATE", "4/min"),
     },
 }
 

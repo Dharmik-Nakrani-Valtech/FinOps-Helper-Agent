@@ -100,12 +100,16 @@ def partition_filter(settings: Settings, start_param: str) -> str:
     return ""
 
 
-def render_sql(template: str, settings: Settings, start_param: str, group_expr: str = "") -> str:
-    """Fill the only placeholders SQL templates may have: validated table, fixed group expression, partition filter."""
+def render_sql(
+    template: str, settings: Settings, start_param: str, group_expr: str = "", filter_expr: str = ""
+) -> str:
+    """Fill the only placeholders SQL templates may have: validated table, fixed group and filter expressions
+    (constants chosen in code, never user input; the filtered value is always a query parameter), partition filter."""
     return (
         load_template(template)
         .replace("{table}", settings.billing_table)
         .replace("{group_expr}", group_expr)
+        .replace("{filter_expr}", filter_expr)
         .replace("{partition_filter}", partition_filter(settings, start_param))
     )
 

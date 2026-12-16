@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -56,6 +56,69 @@ class CostTrendResult(BaseModel):
     truncated: bool
     bytes_billed: int
     note: str = "Net cost = cost + credits. Sorted by absolute increase. Per currency."
+
+
+class ForecastRow(BaseModel):
+    """Month-end projection for one currency. Both estimates assume the observed daily rate simply continues."""
+
+    currency: str
+    month_to_date: float  # net cost, first of the month to yesterday
+    recent_daily_average: float  # net cost per day over the recent window
+    month_to_date_daily_average: float | None  # None on the first day of the month (no complete day yet)
+    projected_month_end_low: float
+    projected_month_end_high: float
+    summary: str  # plain sentence holding every number above, for the model to quote
+
+
+class CostForecastResult(BaseModel):
+    ok: Literal[True] = True
+    data_source: str
+    month: str  # YYYY-MM
+    month_to_date_range: TimeRange | None  # None on the first day of the month
+    recent_range: TimeRange
+    days_elapsed: int  # complete days of the month so far
+    days_remaining: int  # days still to come, today included
+    rows: list[ForecastRow]
+    truncated: bool
+    assumptions: list[str]
+    bytes_billed: int
+    note: str = (
+        "A straight-line projection, not a prediction: it ignores seasonality, planned changes and one-off charges. "
+        "Net cost = cost + credits. Per currency, never summed across currencies."
+    )
+
+
+class Contributor(BaseModel):
+    group_key: str
+    current_cost: float
+    previous_cost: float
+    change: float
+    share_of_change_pct: float | None  # change / total change of the filtered group; None when that total is 0
+
+
+class ChangeBreakdown(BaseModel):
+    dimension: str  # what the contributors are: "sku", "project" or "service"
+    currency: str
+    total_current: float
+    total_previous: float
+    total_change: float
+    contributors: list[Contributor]  # largest absolute change first; totals cover every row, not just these
+
+
+class CostChangeResult(BaseModel):
+    ok: Literal[True] = True
+    data_source: str
+    group_by: str
+    group_value: str
+    current_range: TimeRange
+    previous_range: TimeRange
+    breakdowns: list[ChangeBreakdown]
+    facts: list[str]  # plain statements computed in code; the answer should quote these
+    bytes_billed: int
+    note: str = (
+        "Shows where a change came from (contribution by dimension), not why it happened. "
+        "Net cost = cost + credits, per currency."
+    )
 
 
 class Recommendation(BaseModel):
@@ -179,4 +242,41 @@ class MetricsResult(BaseModel):
     truncated: bool
     note: str = (
         "Daily-aligned Cloud Monitoring values. CPU fractions can exceed 1.0. Several series per resource are summed."
+    )
+
+
+class Finding(BaseModel):
+    """One result of a rule check. Evidence is plain facts taken from tool data; no savings are estimated."""
+
+    rule_id: str
+    title: str
+    category: Literal["tagging", "utilization", "spend"]
+    severity: Literal["high", "medium", "low"]
+    confidence: Literal["high", "medium", "low"]
+    resource: str | None  # display name of one resource or group; None when the finding covers several
+    evidence: list[str]
+    recommended_action: str
+    source: str  # data_source of the tool result the rule read
+
+
+class SkippedRules(BaseModel):
+    """Rules that could not run because a data tool failed."""
+
+    rule_ids: list[str]
+    error_code: str
+    message: str
+
+
+class RuleCheckResult(BaseModel):
+    ok: Literal[True] = True
+    data_source: str
+    check_group: str
+    rules_run: list[str]
+    skipped: list[SkippedRules]
+    findings: list[Finding]
+    thresholds: dict[str, Any]
+    limitations: list[str]
+    note: str = (
+        "Rule-based findings computed in code from the data tools; the thresholds are listed. "
+        "They are indicators to review, not savings estimates."
     )

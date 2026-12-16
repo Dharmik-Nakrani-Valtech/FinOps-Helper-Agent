@@ -35,6 +35,7 @@ METRICS = {
     "bucket_size": MetricSpec("storage.googleapis.com/storage/total_bytes", "bytes", "Cloud Storage bucket size"),
 }
 NAME_LABELS = ("instance_name", "database_id", "bucket_name")
+ORDERS = ("highest_first", "lowest_first")  # which resources survive the limit when there are more than limit
 
 
 def _err(code: str, message: str) -> dict[str, Any]:
@@ -75,14 +76,19 @@ def _query(
     return out
 
 
-def get_resource_metrics(metric: str, days: int = 7, limit: int = 20) -> dict[str, Any]:
+def get_resource_metrics(
+    metric: str, days: int = 7, limit: int = 20, order: str = "highest_first"
+) -> dict[str, Any]:
     """Utilization of resources from Cloud Monitoring over the last complete days (UTC).
 
     Args:
         metric: One of "vm_cpu" (Compute Engine VM CPU utilization), "cloudsql_cpu" (Cloud SQL CPU
             utilization), "bucket_size" (Cloud Storage bucket size in bytes).
         days: 1 to 14 complete days ending at the start of today (UTC).
-        limit: 1 to 50 resources, highest average first.
+        limit: 1 to 50 resources.
+        order: "highest_first" (default; the busiest resources) or "lowest_first" (the least used, which is
+            what to ask for when looking for idle resources). Results are sorted by average in that order, and
+            when there are more than `limit` resources the other end is cut off (truncated is true).
 
     Returns per resource the average of the daily means and the highest daily maximum. CPU values are
     fractions of 1.0 (1.0 = 100%, can exceed it); bucket_size is in bytes.
@@ -96,6 +102,8 @@ def get_resource_metrics(metric: str, days: int = 7, limit: int = 20) -> dict[st
         return _err("INVALID_PARAM", f"days must be an integer between 1 and {MAX_DAYS}")
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_RESULTS:
         return _err("INVALID_PARAM", f"limit must be an integer between 1 and {MAX_RESULTS}")
+    if order not in ORDERS:
+        return _err("INVALID_PARAM", f"order must be one of {list(ORDERS)}")
     if not PROJECT_ID_RE.match(project):
         return _err("INVALID_PARAM", "project is not a valid project ID")
 
@@ -120,12 +128,12 @@ def get_resource_metrics(metric: str, days: int = 7, limit: int = 20) -> dict[st
                     days_with_data=len(daily),
                 )
             )
-        rows.sort(key=lambda r: r.average, reverse=True)
+        rows.sort(key=lambda r: r.average, reverse=order == "highest_first")
         return rows
 
     found = call_api(
         tool="get_resource_metrics",
-        audit_params={"metric": metric, "project": project, "days": days, "limit": limit},
+        audit_params={"metric": metric, "project": project, "days": days, "limit": limit, "order": order},
         fn=run,
     )
     if isinstance(found, ToolError):

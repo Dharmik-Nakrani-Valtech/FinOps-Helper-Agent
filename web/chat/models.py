@@ -26,3 +26,33 @@ class SharedConnection(models.Model):
     billing_table = models.CharField(max_length=255)
     updated_by = models.CharField(max_length=150, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+
+class RuleSettings(models.Model):
+    """Rule thresholds one customer project overrides (validated by finops_agent.rules.parse_overrides).
+    Keys not present fall back to the deployment's FINOPS_* variables and then the defaults. No secrets."""
+
+    project_id = models.CharField(max_length=63, unique=True)
+    overrides = models.JSONField(default=dict)
+    updated_by = models.CharField(max_length=150, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class NotifyState(models.Model):
+    """Which findings the last notification run already reported, so only new ones are sent again.
+    Holds fingerprints (rule ID plus a hash), not resource names; no secrets."""
+
+    project_id = models.CharField(max_length=63, unique=True)
+    fingerprints = models.JSONField(default=list)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class CheckRun(models.Model):
+    """One stored full rule-check run (see history.py). `findings` is a compact list: fingerprint, rule ID,
+    severity, title and resource name. No secrets."""
+
+    project_id = models.CharField(max_length=63, db_index=True)
+    ran_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    source = models.CharField(max_length=20)  # "dashboard" or "scheduled"
+    findings = models.JSONField(default=list)
+    skipped_rules = models.JSONField(default=list)

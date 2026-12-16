@@ -257,3 +257,111 @@ def test_permission_names_are_not_mistaken_for_project_ids():
     assert mask_text("Permission bigquery.tables.getData denied on demo-sandbox-0001.billing.tbl") == (
         "Permission bigquery.tables.getData denied on de***01.billing.tbl"
     )
+
+
+# ---- explain_cost_change (drill-down of one group's change)
+
+_DRILL_TOTALS = {"currency": "USD", "total_current": 300.0, "total_previous": 240.0}
+_DRILL_ROWS = [
+    {"group_key": "N1 Core", "current_cost": 240.0, "previous_cost": 180.0, **_DRILL_TOTALS},  # +60
+    {"group_key": "PD Capacity", "current_cost": 40.0, "previous_cost": 30.0, **_DRILL_TOTALS},  # +10
+    {"group_key": "Egress", "current_cost": 20.0, "previous_cost": 30.0, **_DRILL_TOTALS},  # -10
+]
+
+
+def test_explain_breaks_one_group_down_by_the_other_dimensions(bq):
+    bq.query.return_value.result.return_value = [dict(r) for r in _DRILL_ROWS]
+    out = billing.explain_cost_change("service", "Compute Engine")
+    assert out["ok"] is True and out["group_by"] == "service" and out["group_value"] == "Compute Engine"
+    assert [b["dimension"] for b in out["breakdowns"]] == ["sku", "project"]
+    first = out["breakdowns"][0]
+    assert (first["total_current"], first["total_previous"], first["total_change"]) == (300.0, 240.0, 60.0)
+    assert [c["group_key"] for c in first["contributors"]] == ["N1 Core", "PD Capacity", "Egress"]
+    assert [round(c["share_of_change_pct"], 1) for c in first["contributors"]] == [100.0, 16.7, -16.7]
+    assert out["current_range"] == {"start": "2026-10-07", "end": "2026-10-14"}
+    assert out["previous_range"] == {"start": "2026-09-30", "end": "2026-10-07"}
+    assert out["facts"][0] == (
+        "service 'Compute Engine' changed +60.00 USD in total; SKU 'N1 Core' contributed +60.00 USD "
+        "(100% of the change)."
+    )
+    assert out["facts"][1].startswith("service 'Compute Engine' changed +60.00 USD in total; project 'N1 Core'")
+    assert out["bytes_billed"] == 2000  # two queries at 1000 bytes each
+
+
+def test_explain_sql_is_fixed_filtered_by_parameter_and_capped(bq):
+    bq.query.return_value.result.return_value = [dict(r) for r in _DRILL_ROWS]
+    billing.explain_cost_change("service", "x'; DROP TABLE t;--", "month_over_month")
+    assert bq.query.call_count == 2
+    first_sql, cfg = bq.query.call_args_list[0].args[0], bq.query.call_args_list[0].kwargs["job_config"]
+    second_sql = bq.query.call_args_list[1].args[0]
+    assert "sku.description AS group_key" in first_sql and "project.id" in second_sql
+    for sql in (first_sql, second_sql):
+        assert "service.description = @filter_value" in sql
+        assert "OVER (PARTITION BY currency)" in sql
+        assert "DROP" not in sql and "{" not in sql  # the value is a parameter; every placeholder resolved
+        assert "_PARTITIONTIME >= TIMESTAMP_SUB(@prev_start, INTERVAL 1 DAY)" in sql
+    params = {p.name: p.value for p in cfg.query_parameters}
+    assert params["filter_value"] == "x'; DROP TABLE t;--"
+    assert set(params) == {"cur_start", "cur_end", "prev_start", "prev_end", "filter_value", "row_limit"}
+    assert cfg.maximum_bytes_billed == 123456
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"group_by": "label", "group_value": "x"},
+        {"group_by": "service", "group_value": "x", "window": "yearly"},
+        {"group_by": "service", "group_value": "   "},
+        {"group_by": "service", "group_value": "a\nb"},
+        {"group_by": "service", "group_value": "x" * 201},
+        {"group_by": "service", "group_value": None},
+    ],
+)
+def test_explain_rejects_bad_input_without_querying(bq, kwargs):
+    assert billing.explain_cost_change(**kwargs)["error_code"] == "INVALID_PARAM"
+    bq.query.assert_not_called()
+
+
+def test_explain_with_no_cost_is_no_data(bq):
+    bq.query.return_value.result.return_value = []
+    out = billing.explain_cost_change("sku", "Nothing")
+    assert out["ok"] is False and out["error_code"] == "NO_DATA"
+
+
+def test_explain_with_no_net_change_has_no_share_and_no_fact(bq):
+    rows = [{"group_key": "A", "current_cost": 5.0, "previous_cost": 5.0, "currency": "USD",
+             "total_current": 5.0, "total_previous": 5.0}]  # fmt: skip
+    bq.query.return_value.result.return_value = rows
+    out = billing.explain_cost_change("project", "some-project-id")
+    assert out["facts"] == [] and out["breakdowns"][0]["contributors"][0]["share_of_change_pct"] is None
+
+
+def test_explain_keeps_currencies_apart_and_limits_contributors(bq):
+    many = [
+        {"group_key": f"k{i}", "current_cost": 10.0 + i, "previous_cost": 10.0, **_DRILL_TOTALS} for i in range(8)
+    ]
+    eur = {"group_key": "e", "current_cost": 9.0, "previous_cost": 1.0, "currency": "EUR",
+           "total_current": 9.0, "total_previous": 1.0}  # fmt: skip
+    bq.query.return_value.result.return_value = [*many, eur]
+    out = billing.explain_cost_change("service", "Compute Engine")
+    first_dim = [b for b in out["breakdowns"] if b["dimension"] == "sku"]
+    assert sorted(b["currency"] for b in first_dim) == ["EUR", "USD"]
+    usd = next(b for b in first_dim if b["currency"] == "USD")
+    assert len(usd["contributors"]) == billing.EXPLAIN_TOP
+    assert next(b for b in first_dim if b["currency"] == "EUR")["total_change"] == 8.0
+
+
+def test_explain_audit_masks_a_project_value_but_not_a_service_name(bq, caplog):
+    caplog.set_level("INFO", logger="finops.audit")
+    bq.query.return_value.result.return_value = [dict(r) for r in _DRILL_ROWS]
+    billing.explain_cost_change("project", "demo-sandbox-0001")
+    assert "demo-sandbox-0001" not in caplog.text and "de***01" in caplog.text
+    caplog.clear()
+    billing.explain_cost_change("service", "Compute Engine")
+    assert "Compute Engine" in caplog.text
+
+
+def test_explain_bigquery_error_becomes_error_object(bq):
+    bq.query.side_effect = BadRequest("query exceeded bytes billed limit")
+    out = billing.explain_cost_change("service", "Compute Engine")
+    assert out["ok"] is False and out["error_code"] == "BYTE_CAP_EXCEEDED"

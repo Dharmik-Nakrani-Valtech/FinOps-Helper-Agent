@@ -49,6 +49,22 @@ def test_metrics_limit_and_truncation(env):
     assert len(out["resources"]) == 1 and out["truncated"] is True
 
 
+def test_metrics_order_decides_which_resources_survive_the_limit(env):
+    _api.set_client("monitoring", FakeMonitoringClient())
+    busiest = metrics.get_resource_metrics("vm_cpu", limit=1)
+    idlest = metrics.get_resource_metrics("vm_cpu", limit=1, order="lowest_first")
+    assert [r["name"] for r in busiest["resources"]] == ["demo-vm-2"]  # average 0.60
+    assert [r["name"] for r in idlest["resources"]] == ["demo-vm-1"]  # average 0.20
+    assert idlest["truncated"] is True
+    both = metrics.get_resource_metrics("vm_cpu", order="lowest_first")
+    assert [r["name"] for r in both["resources"]] == ["demo-vm-1", "demo-vm-2"]
+
+
+def test_metrics_rejects_an_unknown_order(env):
+    out = metrics.get_resource_metrics("vm_cpu", order="random")
+    assert out["ok"] is False and out["error_code"] == "INVALID_PARAM"
+
+
 def test_metrics_series_without_known_label_is_still_named(env):
     client = MagicMock()
     client.list_time_series.return_value = [

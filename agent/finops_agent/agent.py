@@ -11,7 +11,9 @@ from .prompts import (
     RESOURCE_INSTRUCTION,
 )
 from .tools.assets import find_resources, get_inventory
-from .tools.billing import get_cost_summary, get_cost_trend, get_top_cost_drivers
+from .tools.billing import explain_cost_change, get_cost_summary, get_cost_trend, get_top_cost_drivers
+from .tools.forecast import forecast_month_end
+from .tools.checks import run_finops_checks
 from .tools.metrics import get_resource_metrics
 from .tools.recommender import list_all_recommendations, list_idle_resources, list_recommendations
 
@@ -24,10 +26,11 @@ def build_root_agent(model: str | BaseLlm) -> Agent:
     cost = Agent(
         name="cost_analyst",
         model=model,
-        description="Spend, cost drivers, billing and credits, and cost trends (week or month over week or month), "
-        "from the BigQuery billing export.",
+        description="Spend, cost drivers, billing and credits, cost trends (week or month over week or month) and "
+        "where a change came from (by SKU, project or service), and a straight-line month-end forecast, from the "
+        "BigQuery billing export.",
         instruction=COST_INSTRUCTION,
-        tools=[get_cost_summary, get_top_cost_drivers, get_cost_trend],
+        tools=[get_cost_summary, get_top_cost_drivers, get_cost_trend, explain_cost_change, forecast_month_end],
     )
     resources = Agent(
         name="resource_analyst",
@@ -41,9 +44,10 @@ def build_root_agent(model: str | BaseLlm) -> Agent:
         name="optimization_advisor",
         model=model,
         description="Savings opportunities: idle VMs, disks and IPs, rightsizing and other recommendations, with the "
-        "Recommender API's own savings estimates.",
+        "Recommender API's own savings estimates; plus standard FinOps rule checks (missing labels, unlabeled "
+        "spend, low CPU utilization, spend spikes).",
         instruction=OPTIMIZATION_INSTRUCTION,
-        tools=[list_all_recommendations, list_idle_resources, list_recommendations],
+        tools=[list_all_recommendations, list_idle_resources, list_recommendations, run_finops_checks],
     )
     return Agent(
         name=ROOT_NAME,

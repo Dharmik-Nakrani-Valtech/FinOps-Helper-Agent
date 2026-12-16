@@ -31,6 +31,7 @@ DASHBOARD_URLS = [
     "/api/dashboard/resources",
     "/api/dashboard/inventory",
     "/api/dashboard/metrics",
+    "/api/dashboard/checks",
     "/api/recommendations",
 ]
 
@@ -294,3 +295,16 @@ def test_user_list_shows_roles(db):
     root.login(username="root", password=PASSWORD)
     html = root.get("/admin/auth/user/").content.decode()
     assert "superuser" in html and "Viewer" in html and "no access" in html
+
+
+def test_only_administrators_change_rule_settings_but_viewers_read_them(db):
+    viewer = make_client(db, "v-rules", VIEWER)
+    assert viewer.get("/api/rule-settings").status_code == 200
+    viewer.get("/")
+    r = viewer.put(
+        "/api/rule-settings",
+        {"overrides": {"spike_pct": 5}},
+        content_type="application/json",
+        HTTP_X_CSRFTOKEN=viewer.cookies["csrftoken"].value,
+    )
+    assert r.status_code == 403

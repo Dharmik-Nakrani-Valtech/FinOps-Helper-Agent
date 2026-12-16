@@ -102,8 +102,18 @@ class _FakeJob:
         return self._rows
 
 
+_DRILLDOWN_TOTALS = {"currency": "USD", "total_current": 300.0, "total_previous": 240.0}
+_DRILLDOWN = [  # changes +60, +10, -10 add up to the total change of +60
+    {"group_key": "N1 Core running in Americas", "current_cost": 240.0, "previous_cost": 180.0, **_DRILLDOWN_TOTALS},
+    {"group_key": "Storage PD Capacity", "current_cost": 40.0, "previous_cost": 30.0, **_DRILLDOWN_TOTALS},
+    {"group_key": "Network Egress", "current_cost": 20.0, "previous_cost": 30.0, **_DRILLDOWN_TOTALS},
+]
+
+
 class FakeBigQueryClient:
     def query(self, sql: str, job_config: Any = None) -> _FakeJob:
+        if "total_current" in sql:
+            return _FakeJob([dict(r) for r in _DRILLDOWN])
         return _FakeJob(list(_TREND if "previous_cost" in sql else _SUMMARY))
 
 

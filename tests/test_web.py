@@ -2,6 +2,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from chat import agent_client, views
+from chat.models import RuleSettings
 from django.contrib.auth.models import Group
 from django.core.cache import cache
 from django.test import Client
@@ -259,7 +260,7 @@ def test_chat_page_renders_ui(client):
 def test_page_has_dashboard_tabs(connected):
     html = connected.get("/").content.decode()
     assert "FinOps Dashboard" in html
-    for tab in ("overview", "recs", "resources", "metrics", "chat", "connection"):
+    for tab in ("overview", "recs", "checks", "resources", "metrics", "chat", "connection"):
         assert f'data-tab="{tab}"' in html and f'id="tab-{tab}"' in html
     assert 'data-start="overview"' in html
 
@@ -315,7 +316,7 @@ def test_chat_page_has_recommendations_panel(client):
 
 
 def test_dashboard_requires_login(db):
-    for path in ("spend", "trend", "resources", "inventory", "metrics"):
+    for path in ("spend", "trend", "resources", "inventory", "metrics", "checks"):
         assert Client().get(f"/api/dashboard/{path}").status_code in (401, 403)
 
 
@@ -409,7 +410,7 @@ def test_dashboard_bad_label_is_400_from_tool(connected):
 
 
 def test_dashboard_requires_onboarding(client):
-    for path in ("spend", "trend", "resources", "inventory", "metrics"):
+    for path in ("spend", "trend", "resources", "inventory", "metrics", "checks"):
         assert client.get(f"/api/dashboard/{path}").status_code == 409
 
 
@@ -426,9 +427,51 @@ def test_dashboard_tool_errors_map_to_status(connected):
 
 def test_dashboard_uses_no_llm(connected):
     with patch.object(views.agent_client, "ask") as ask:
-        for path in ("spend", "trend", "inventory", "metrics"):
+        for path in ("spend", "trend", "inventory", "metrics", "checks"):
             connected.get(f"/api/dashboard/{path}")
     ask.assert_not_called()
+
+
+def test_checks_endpoint_returns_findings_with_severity_counts(connected):
+    r = connected.get("/api/dashboard/checks", {"check_group": "labels"})
+    body = r.json()
+    assert r.status_code == 200 and body["ok"] is True and body["check_group"] == "labels"
+    # The synthetic inventory has only env/team labels, so three resource types lack the required labels.
+    assert [f["rule_id"] for f in body["findings"]] == ["LBL-001"] * 3
+    assert body["counts"] == {"high": 0, "medium": 0, "low": 3}
+    assert body["rules_run"] == ["LBL-001", "LBL-002"] and body["skipped"] == []
+    assert body["thresholds"]["required_labels"] == ["environment", "owner", "cost-center"]
+    assert "Cloud Asset Inventory" in body["data_source"]
+
+
+def test_checks_default_group_is_all_and_a_clean_run_has_no_findings(connected, monkeypatch):
+    monkeypatch.setenv("FINOPS_REQUIRED_LABELS", "")  # nothing required, so the label rules cannot flag anything
+    body = connected.get("/api/dashboard/checks").json()
+    assert body["check_group"] == "all" and body["findings"] == []
+    assert body["counts"] == {"high": 0, "medium": 0, "low": 0}
+
+
+def test_checks_rejects_an_unknown_group(connected):
+    assert connected.get("/api/dashboard/checks", {"check_group": "everything"}).status_code == 400
+
+
+def test_checks_tool_error_maps_to_502(connected):
+    err = {"ok": False, "error_code": "INVALID_CONFIG", "message": "FINOPS_SPIKE_PCT must be a number"}
+    with patch.object(views, "run_finops_checks", return_value=err):
+        r = connected.get("/api/dashboard/checks")
+    assert r.status_code == 502 and "FINOPS_SPIKE_PCT" in r.json()["message"]
+
+
+def test_checks_has_its_own_stricter_rate_limit(connected):
+    codes = [connected.get("/api/dashboard/checks", {"check_group": "spend"}).status_code for _ in range(7)]
+    assert codes.count(200) == 6 and codes[-1] == 429  # default 6/min
+    assert connected.get("/api/dashboard/spend").status_code == 200  # other dashboard data is unaffected
+
+
+def test_checks_panel_has_its_controls(connected):
+    html = connected.get("/").content.decode()
+    for element_id in ("checks-group", "checks-severity", "checks-load", "checks-table", "checks-details"):
+        assert f'id="{element_id}"' in html
 
 
 def test_recommendations_work_with_no_configured_locations_through_discovery(connected, monkeypatch):
@@ -515,3 +558,124 @@ def test_the_note_for_missing_permissions_points_at_the_role_finder(connected):
     joined = " ".join(connected.get("/api/recommendations").json()["notes"])
     assert "Permission recommender.runServiceCostRecommendations.list denied" in joined
     assert "scripts/find_recommender_roles.ps1" in joined and "-RecommenderRoles" in joined
+
+
+# ---- executive summary
+
+
+def test_report_requires_login_and_onboarding(db, client):
+    assert Client().get("/api/dashboard/report").status_code in (401, 403)
+    assert client.get("/api/dashboard/report").status_code == 409
+
+
+def test_report_is_markdown_built_from_tool_data(connected):
+    r = connected.get("/api/dashboard/report")
+    body = r.json()
+    assert r.status_code == 200 and body["ok"] is True
+    md = body["markdown"]
+    assert md.startswith("# FinOps executive summary")
+    headings = (
+        "## Spend, last 30 days by service",
+        "## Rule findings",
+        "## Google Recommender",
+        "## About this report",
+    )
+    for heading in headings:
+        assert heading in md
+    assert "Compute Engine" in md  # from the fake billing export
+    assert "demo-sandbox-0001" not in md  # the project ID is masked
+
+
+def test_report_marks_a_failed_source_instead_of_dropping_it(connected):
+    err = {"ok": False, "error_code": "BIGQUERY_ERROR", "message": "Byte cap exceeded"}
+    with patch("finops_agent.report.get_cost_trend", return_value=err):
+        body = connected.get("/api/dashboard/report").json()
+    assert body["unavailable"] == ["trend"]
+    assert "Not available: Byte cap exceeded (BIGQUERY_ERROR)" in body["markdown"]
+
+
+def test_report_uses_no_llm_and_has_its_own_rate_limit(connected):
+    with patch.object(views.agent_client, "ask") as ask:
+        codes = [connected.get("/api/dashboard/report").status_code for _ in range(5)]
+    ask.assert_not_called()
+    assert codes.count(200) == 4 and codes[-1] == 429  # default 4/min
+
+
+# ---- per-project rule settings
+
+RULES_URL = "/api/rule-settings"
+
+
+def put_rules(c, overrides):
+    return c.put(RULES_URL, {"overrides": overrides}, content_type="application/json", **_csrf(c))
+
+
+def test_rule_settings_start_from_the_deployment_defaults(connected):
+    body = connected.get(RULES_URL).json()
+    fields = {f["key"]: f for f in body["fields"]}
+    assert body["ok"] is True and not any(f["overridden"] for f in fields.values())
+    assert fields["spike_pct"]["default"] == 30.0
+    assert fields["required_labels"]["default"] == ["environment", "owner", "cost-center"]
+
+
+def test_saved_settings_change_what_the_checks_flag_for_that_project(connected):
+    before = connected.get("/api/dashboard/checks", {"check_group": "labels"}).json()
+    assert "owner" in before["thresholds"]["required_labels"]
+    r = put_rules(connected, {"required_labels": ["team"], "spike_pct": 12})
+    assert r.status_code == 200 and r.json()["ok"] is True
+    after = connected.get("/api/dashboard/checks", {"check_group": "labels"}).json()
+    assert after["thresholds"]["required_labels"] == ["team"] and after["thresholds"]["spike_pct"] == 12.0
+    assert after["findings"] == []  # the synthetic resources all carry a team label
+    fields = {f["key"]: f for f in connected.get(RULES_URL).json()["fields"]}
+    assert fields["spike_pct"]["overridden"] and fields["spike_pct"]["value"] == 12.0
+
+
+def test_empty_overrides_go_back_to_the_deployment_defaults(connected):
+    put_rules(connected, {"spike_pct": 12})
+    assert put_rules(connected, {}).status_code == 200
+    body = connected.get("/api/dashboard/checks", {"check_group": "spend"}).json()
+    assert body["thresholds"]["spike_pct"] == 30.0
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"nope": 1},
+        {"spike_pct": "x"},
+        {"spike_pct": -1},
+        {"util_days": 30},
+        {"util_days": 2.5},
+        {"required_labels": "a"},
+    ],
+)
+def test_invalid_rule_settings_are_rejected_and_nothing_is_saved(connected, bad):
+    assert put_rules(connected, bad).status_code == 400
+    assert not any(f["overridden"] for f in connected.get(RULES_URL).json()["fields"])
+
+
+def test_a_bad_stored_value_is_ignored_not_trusted(connected):
+    RuleSettings.objects.create(project_id="demo-sandbox-0001", overrides={"spike_pct": 99999})
+    body = connected.get("/api/dashboard/checks", {"check_group": "spend"}).json()
+    assert body["ok"] is True and body["thresholds"]["spike_pct"] == 30.0
+
+
+def test_rule_settings_need_a_connection_and_login(db, client):
+    assert Client().get(RULES_URL).status_code in (401, 403)
+    assert client.get(RULES_URL).status_code == 409
+
+
+# ---- month-end forecast
+
+
+def test_forecast_endpoint_returns_projection_with_assumptions_and_no_llm(connected):
+    with patch.object(views.agent_client, "ask") as ask:
+        r = connected.get("/api/dashboard/forecast")
+    ask.assert_not_called()
+    body = r.json()
+    assert r.status_code == 200 and body["ok"] is True
+    assert body["rows"][0]["currency"] == "USD" and body["assumptions"]
+
+
+def test_forecast_requires_login_and_a_connection(db, client):
+    assert Client().get("/api/dashboard/forecast").status_code in (401, 403)
+    assert client.get("/api/dashboard/forecast").status_code == 409

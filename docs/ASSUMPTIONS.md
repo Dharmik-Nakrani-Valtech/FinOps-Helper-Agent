@@ -96,6 +96,147 @@ Still unverified because the sandbox has no data to exercise them:
 - Browser access via `gcloud run services proxy` (localhost host and CSRF settings, Secure cookies on http://localhost) is untested; the proxy needs an interactive one-time component install.
 - The first Cloud Build attempt returned PERMISSION_DENIED right after enabling the API; an identical retry minutes later worked (propagation delay).
 
+## Rule checks (`run_finops_checks`, `agent/finops_agent/rules.py`)
+Rules run in code over the existing read-only tools; the model only picks a check group. Findings carry evidence and
+never a savings figure. Not yet exercised against a real project (unit tests use the Google-client doubles).
+- **R1** Default thresholds are common FinOps starting points, NOT approved Valtech values: required labels
+  `environment, owner, cost-center`; idle VM / Cloud SQL = average CPU below 5% and peak below 20% over 14 days
+  (at least 7 days of data); unlabeled spend 20% or more; spend spike 30% and at least 50 in billing currency over
+  the previous week. The Valtech FinOps owner must confirm them (VERIFY); override with the `FINOPS_*` variables in the README.
+- **R2 (resolved 2026-12-09)** `get_resource_metrics` had a highest-first sort capped at 50, which would cut off the idle
+  VMs. It now takes `order="lowest_first"`, which the utilization rules use; with more than 50 resources the busy end is
+  cut and the result says so. Tested with doubles only; the sort is on the average of daily means.
+- **R3** LBL-002 relies on the `(unlabeled)` group of the label query, which is capped at 25 rows; when truncated the
+  share is partial and confidence is `low`. Label-spend matching is untested on real data (see V14).
+- **R4** No rules yet for unattached disks, unused IPs, buckets without lifecycle rules or old snapshots: whether the
+  needed asset attributes (disk `users`, bucket lifecycle) appear in `searchAllResources` is unverified. Google's
+  idle-resource recommenders already cover disks and IPs.
+- **R8 (2026-12-15)** Added SPEND-002 (one service above 60% of net spend, at least two services) and SPEND-003
+  (credits above 20% of gross spend). Both read the same 30-day by-service summary, so they add one billing query to the
+  spend group. Defaults are starting points, not approved values (`FINOPS_CONCENTRATION_PCT`, `FINOPS_CREDITS_PCT`; VERIFY
+  with the Valtech FinOps owner). BigQuery concentration is covered by SPEND-002 whenever BigQuery is the top service.
+  Tested with doubles only. Credits include every credit type in the export, so a promotional credit and a committed use
+  discount credit look the same here.
+- **R9 (2026-12-15)** Still NOT added, because their data is unverified (R4): unattached disks, unused IPs, old
+  snapshots, buckets without lifecycle rules, commitment (CUD) coverage. Adding them means checking that
+  `searchAllResources` returns the needed attributes (e.g. disk `users`, bucket lifecycle) on a real project first.
+- **R10 (2026-12-15)** Per-project rule settings. Thresholds and required labels can be saved per connected project
+  (table `chat_rulesettings`, one row per project, keys given only; migration 0003). Precedence: saved project
+  settings, then `FINOPS_*` variables, then defaults. They apply to the Checks tab, the executive summary and the
+  AI advisor. Anyone with dashboard access reads them; only a role with `connect_project` (Administrator) saves, because
+  they change what is flagged for every user of that project. Values are validated on save and again on use; a stored
+  value that no longer validates is ignored (logged, project ID masked) and the defaults apply. The project is the
+  connected project's ID, so the same settings follow whichever user is connected to it. Not done: a change history
+  (only the last editor is stored), approval workflow, and per-user settings. The advisor path relies on a context
+  variable reaching the tool call in the same way the connected project does (see `use_settings`); it is unit tested
+  only for the dashboard path, so verify that the chat advisor shows the saved thresholds (VERIFY). The Connection-tab
+  form was not viewed in a browser.
+- **R5** Rules use CPU only; memory needs the Ops Agent and is not available through the current metrics tool.
+- **R6** A cap on chained tool calls per question is only requested in the advisor prompt ("a few times"). A hard
+  limit through ADK's run configuration was not verified, so it is not implemented (VERIFY).
+
+- **R7** The dashboard Checks tab (`/api/dashboard/checks`, no LLM) was written without a browser: the script was only
+  bracket-balance checked (node was not available) and the layout, dark mode and severity colours were NOT viewed. It
+  loads on first open like Recommendations, so each user's first visit runs the rules once (several billing,
+  inventory and monitoring calls); the per-user limit is `FINOPS_CHECKS_RATE`. Thresholds are shown read-only in the
+  tab; they are deployment settings, not per-user or per-customer (see the multi-customer note in the review).
+
+## Cost change drill-down (`explain_cost_change`, `sql/cost_drilldown.sql`)
+Takes one service, project or SKU and splits its change (latest window vs previous) by the other two dimensions, with
+each contributor's share of the change. Facts are computed in code; the model only quotes them.
+- **D1** The query uses a window function over aggregates (`SUM(SUM(...)) OVER (PARTITION BY currency)`) so shares are
+  exact even when only the top rows are read. It has NOT been run against real BigQuery (unit tests use a mock client);
+  validate with a dry-run on the sandbox export before relying on it (VERIFY).
+- **D2** It shows what contributed to a change, not why it happened. The prompt tells the model not to guess a cause.
+- **D3** Only service, project and SKU are supported. Location would need the export's `location` fields (not verified),
+  and a label breakdown needs a label key; both are left out on purpose.
+- **D4** Each call makes two queries (one per breakdown dimension), so it bills about twice a trend query (BigQuery's
+  10 MB minimum each, capped by `FINOPS_MAX_BYTES_BILLED`). The prompt allows at most two groups per question.
+- **D5** The group value must match the name the cost tools return exactly; a misspelling returns `NO_DATA`.
+
+## Agent evals (`tests/eval_cases.py`, `eval_lib.py`, `test_evals_offline.py`, `test_evals_live.py`)
+Golden questions check routing, the first tool call and its arguments, that every number in an answer appears in a
+tool response, that no savings are claimed without a tool-provided figure, and the Source line.
+- **E1** The live run against the real model has NOT been executed yet (no credentials in the authoring session). The
+  offline part (case validity, checkers, ideal scripted model through the real Runner) is what CI runs. Expect the first
+  live run to show prompt or tool-description gaps; review each failure before changing a case.
+- **E2** Grounding is strict: a figure the model derives itself (a total, a percentage it computes) is reported as not
+  found in a tool response, which matches the "never compute" prompt rule but may flag harmless rounding such as "1.1K".
+- **E3** Only the first data-tool call is checked, so a correct answer reached through a different but valid first call
+  is a failure until the case lists that call as an alternative.
+- **E4** Live runs send the questions (synthetic data only) to Vertex AI with the runner's own credentials; keep them out
+  of CI unless a dedicated, approved evaluation project and service account exist.
+
+## Executive summary (`report.py`, Checks tab download)
+
+- **S1 (VERIFY)** The report has not been run against real data or opened as a file; the section layout is untested outside the fakes.
+- **S2** Markdown only. No PDF: it would add a rendering dependency, and a `.md` converts to Word or PDF anywhere.
+- **S3** Fixed content: spend by service for the last 30 days, week-over-week change, rule findings (top 5 by severity) and Recommender savings. No parameters, so every summary is comparable.
+- **S4** A source that fails becomes a "Not available" section and is listed in `unavailable`; the report is never silently shorter.
+- **S5** Savings come only from the Recommender API projection. The report never estimates or adds up savings across currencies.
+- **S6** One summary calls every dashboard data source (billing twice, inventory, Monitoring, Recommender), so it has its own limit, `FINOPS_REPORT_RATE` (default 4/min). It is not cached.
+- **S7** Resource names and evidence come from the customer project, so the text is flattened to one line and truncated. The browser saves it as a file and never renders it as HTML.
+
+## Month-end forecast (`forecast_month_end`, Overview card)
+
+- **F1 (VERIFY)** Never run against real billing data; only the doubles. The date logic (month length, first day of the
+  month, complete days only) is unit tested with a pinned clock.
+- **F2** Straight-line only: month to date plus the daily rate times the days left. The result is a range between two
+  rates (last 7 complete days, month so far), not a confidence interval. Seasonality, weekends, planned changes, one-off
+  charges and credits that end are not modelled, and the tool and prompt say so. No budget comparison: no budget figure
+  exists in the app.
+- **F3** Net cost per currency, never summed across currencies. Grouped by project so the 25-row query cap rarely cuts
+  off part of the total; when it does, `truncated` is true and the totals are stated as partial.
+- **F4** Two billing queries per call (recent days, month so far), each the same cost as a summary query.
+- **F5** UTC usage days, not invoice months: late-arriving usage, taxes and invoice adjustments can make the invoice
+  differ. Credits in the export may be applied late in the month, which would make a mid-month rate misleading (VERIFY
+  with a real export).
+- **F6** The Overview card was not viewed in a browser.
+
+## Scheduled notification (`notify.py`, `manage.py notify_findings`)
+
+This is the app's only outbound write path. It is off until a webhook and an allow-list are configured, and it has had
+NO security review yet: get one from the Valtech security owner before enabling it for a customer (VERIFY).
+- **N1** Controls: the webhook URL is a secret read from `FINOPS_NOTIFY_WEBHOOK_URL` only (supply it from Secret Manager;
+  it is never stored in the database, shown in the UI, or logged and is kept out of error messages). https only, host must
+  match `FINOPS_NOTIFY_ALLOWED_HOSTS` on a dot boundary (no default list), no credentials, no custom port, no IP
+  addresses, no redirects, 10 second timeout, fixed JSON body `{"text": ...}` built in code.
+- **N2** Data leaving the app: by default only the masked project ID, counts per severity and rule IDs. Finding titles
+  (which name resources or services) are opt-in with `FINOPS_NOTIFY_INCLUDE_TITLES=1`. No savings figures, no evidence
+  text, no label values.
+- **N3** The body shape `{"text": ...}` is what Slack-style incoming webhooks accept. Whether a Microsoft Teams
+  webhook or Workflows URL accepts it is NOT verified (VERIFY); Teams may need a different payload.
+- **N4** "New" means the finding's fingerprint (rule ID plus resource, or the digit-free title for group findings) was not
+  reported on the last successful send; stored in `chat_notifystate` (fingerprints only). A failed send stores nothing, so
+  the findings are retried. Findings of a rule that could not run are kept, so a data outage does not make them look new.
+  A finding that disappears and returns is reported again. The first run reports everything at or above the severity.
+- **N5** Dry run by default; `--send` posts. Severity floor `FINOPS_NOTIFY_MIN_SEVERITY` (default `medium`).
+- **N6** Not done: the schedule itself. Run the command from any scheduler (a Cloud Run job or Cloud Scheduler calling
+  the same image); creating that job and its identity belongs in Terraform per the project rules and was not added.
+  The command checks the deployment's connected project only, with that project's saved rule settings (R10).
+- **N7** Never run against a real webhook or project; tested with the Google-client doubles and a mocked HTTP opener.
+  Slack or Teams rate limits and message size limits were not checked (messages are capped at 1500 characters).
+
+## Check history (`web/chat/history.py`, Checks tab "History")
+
+- **H1 (VERIFY)** Not run against a real database or project; tested with the Google-client doubles and the test database.
+  The History table in the Checks tab was not viewed in a browser. Migration 0005 was written by hand (run
+  `makemigrations --check`).
+- **H2** Stored per project in `chat_checkrun`: the time, the source (dashboard or scheduled), and a compact list of
+  findings (fingerprint, rule ID, severity, title, resource name) plus the rules that could not run. Titles and resource
+  names are the same text the Checks tab shows; there are no secrets, no evidence text and no savings. They do sit in the
+  app's database, which on Cloud Run with the default SQLite is ephemeral (lost on restart; use Postgres to keep history).
+- **H3** Only successful runs of ALL checks are stored, because a partial run would make the other groups' findings
+  look resolved. Dashboard runs are stored at most once per `FINOPS_HISTORY_MIN_MINUTES` (default 60, max 1440, 0 = every run);
+  the scheduled command (`notify_findings --send`) always stores its run. A dry run stores nothing.
+- **H4** New and resolved compare each run with the one before it by fingerprint (rule plus resource, or the digit-free
+  title). A rule that could not run in either run is left out of both counts. A finding that goes away and returns counts
+  as resolved, then new.
+- **H5** The newest 200 runs per project are kept and the newest 30 shown. Runs are not deleted when a project is
+  disconnected, and there is no export or per-finding "first seen" view yet.
+- **H6** A storage failure is logged and swallowed, so it can never break the Checks response or the scheduled job.
+  History is shared by everyone connected to the project, the same as the rule settings.
+
 ## Design notes
 - The only values substituted into SQL are the validated billing table name and fixed `group_by` expressions. Everything user-controlled (dates, limits, label key) is a query parameter.
 - Citations show the billing table with the project ID masked.

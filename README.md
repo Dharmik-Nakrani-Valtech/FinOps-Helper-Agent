@@ -29,6 +29,16 @@ Environment variables (placeholders; never commit real values):
 | `FINOPS_BILLING_TABLE` | `<project>.<dataset>.<table>` of the standard usage cost export |
 | `FINOPS_MAX_BYTES_BILLED` | per-query cap, default 5 GiB |
 | `FINOPS_MODEL` | Gemini model id |
+| `FINOPS_REQUIRED_LABELS` | Optional. Rule checks: comma-separated label keys every resource should carry (max 5), default `environment,owner,cost-center` |
+| `FINOPS_UTIL_DAYS`, `FINOPS_IDLE_AVG_CPU`, `FINOPS_IDLE_PEAK_CPU` | Optional. Rule checks: days of CPU history (1 to 14, default 14); idle if average below 0.05 and peak below 0.20 (fractions of 1.0) |
+| `FINOPS_CONCENTRATION_PCT`, `FINOPS_CREDITS_PCT` | Optional. Rule checks: one service's share of net spend (default 60) and credits as a share of gross spend (default 20); not approved Valtech values (ASSUMPTIONS R1) |
+| (Rule settings) | Administrators can override these rule thresholds per project on the Connection tab; saved values beat the `FINOPS_*` variables above (ASSUMPTIONS R10) |
+| `FINOPS_NOTIFY_WEBHOOK_URL`, `FINOPS_NOTIFY_ALLOWED_HOSTS` | Optional, for `python web/manage.py notify_findings --send`. The webhook URL is a secret (use Secret Manager); nothing is sent unless it is set and its host matches the comma-separated allowed domains. Dry run without `--send`. Not security reviewed (ASSUMPTIONS N1) |
+| `FINOPS_NOTIFY_MIN_SEVERITY`, `FINOPS_NOTIFY_INCLUDE_TITLES`, `FINOPS_APP_URL` | Optional. Lowest severity to report (default `medium`); `1` adds finding titles, which name resources, to the message (default: counts and rule IDs only); https link to the app shown in the message |
+| `FINOPS_HISTORY_MIN_MINUTES` | Optional. Minimum minutes between stored dashboard check runs for the history, default `60` (0 stores every full run). Scheduled runs are always stored |
+| `FINOPS_REPORT_RATE` | Optional. Rate limit of the executive summary download, default `4/min` |
+| `FINOPS_UNLABELED_SPEND_PCT`, `FINOPS_SPIKE_PCT`, `FINOPS_MIN_AMOUNT` | Optional. Rule checks: unlabeled-spend share (default 20), week-over-week increase (default 30), and minimum amount in billing currency before anything is flagged (default 50). Defaults are not approved Valtech values (ASSUMPTIONS R1) |
+| `FINOPS_CHECKS_RATE` | Optional. Per-user rate limit for the dashboard Checks tab, default `6/min` (each run makes several billing, inventory and monitoring calls) |
 | `FINOPS_RECOMMENDER_LOCATIONS` | Optional. Comma-separated zones to query for recommendations, e.g. `europe-west1-b,europe-west1-c` (no spaces; IP regions are derived). Empty = discovered from the project's VMs, disks and addresses |
 
 Locally, run `gcloud auth application-default login` as a user granted tokenCreator on the read-only SA. No key files.
