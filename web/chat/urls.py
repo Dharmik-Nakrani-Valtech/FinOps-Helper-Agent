@@ -14,7 +14,9 @@ urlpatterns = [
     path("api/dashboard/metrics", views.MetricsView.as_view()),
     path("api/dashboard/checks", views.ChecksView.as_view()),
     path("api/dashboard/history", views.HistoryView.as_view()),
+    path("api/dashboard/finding", views.FindingStateView.as_view()),
     path("api/dashboard/forecast", views.ForecastView.as_view()),
     path("api/dashboard/report", views.ReportView.as_view()),
     path("api/rule-settings", views.RuleSettingsView.as_view()),
+    path("api/budgets", views.BudgetView.as_view()),
 ]

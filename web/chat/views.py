@@ -6,6 +6,7 @@ import uuid
 from typing import Any
 
 from django.contrib.auth.decorators import login_required
+from django.db import transaction
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
 from google.genai.errors import ClientError
@@ -15,9 +16,9 @@ from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
-from finops_agent.config import Settings, load_settings, make_settings, model_name, use_settings
-from finops_agent import rules
+from finops_agent import budget, rules
 from finops_agent.audit import mask_project_id
+from finops_agent.config import Settings, load_settings, make_settings, model_name, use_settings
 from finops_agent.onboarding import check_connectivity
 from finops_agent.report import build_executive_summary
 from finops_agent.tools.assets import find_resources, get_inventory
@@ -27,11 +28,12 @@ from finops_agent.tools.forecast import forecast_month_end
 from finops_agent.tools.metrics import get_resource_metrics
 from finops_agent.tools.recommender import NO_COMPUTE_NOTE, list_all_recommendations
 
-from . import agent_client, history
-from .models import RuleSettings, SharedConnection
+from . import agent_client, history, workflow
+from .models import Budget, RuleSettings, SharedConnection
 from .serializers import (
     ChatSerializer,
     ChecksQuerySerializer,
+    FindingStateSerializer,
     ForecastQuerySerializer,
     InventoryQuerySerializer,
     MetricsQuerySerializer,
@@ -81,6 +83,7 @@ def requires(permission: str) -> type[BasePermission]:
 CanViewDashboard = requires("chat.view_dashboard")
 CanChat = requires("chat.use_chat")
 CanConnect = requires("chat.connect_project")
+CanTriage = requires("chat.triage_findings")
 
 
 class OnboardThrottle(UserRateThrottle):
@@ -161,6 +164,7 @@ def chat_page(request: HttpRequest) -> HttpResponse:
     can_dashboard = user.has_perm("chat.view_dashboard")
     can_chat = user.has_perm("chat.use_chat")
     can_connect = user.has_perm("chat.connect_project")
+    can_triage = user.has_perm("chat.triage_findings")
     # First tab the user may open: the dashboard if connected, else Connection if they can connect.
     if can_dashboard and (onboarded or not can_connect):
         start = "overview"
@@ -178,6 +182,7 @@ def chat_page(request: HttpRequest) -> HttpResponse:
         if default and "customer" not in request.session
         else "",
         "start_tab": start,
+        "can_triage": can_triage,
         "has_access": bool(start),
     }
     return render(request, "chat/chat.html", context)
@@ -201,6 +206,16 @@ def _rule_overrides(settings: Settings) -> dict[str, Any]:
     except ValueError:
         logger.warning("ignoring invalid stored rule settings for %s", mask_project_id(settings.customer_project_id))
         return {}
+
+
+def _stored_budgets(project_id: str) -> list[dict[str, Any]]:
+    """The monthly budgets saved for this project; empty if none or if the database cannot be read."""
+    try:
+        rows = Budget.objects.filter(project_id=project_id).order_by("currency")
+        return [{"currency": b.currency, "amount": b.amount} for b in rows]
+    except Exception:
+        logger.exception("could not read budgets")
+        return []
 
 
 class OnboardView(APIView):
@@ -353,6 +368,7 @@ class _DashboardView(APIView):
     permission_classes = [CanViewDashboard]
     throttle_classes = [DashboardThrottle]
     query_serializer: type[Any]
+    project_id = ""  # set by get() for decorate(), which runs after the settings block ends
 
     def fetch(self, params: dict[str, Any]) -> dict[str, Any]:
         raise NotImplementedError
@@ -372,6 +388,7 @@ class _DashboardView(APIView):
                 },
                 status=409,
             )
+        self.project_id = settings.customer_project_id
         with use_settings(settings), rules.use_threshold_overrides(_rule_overrides(settings)):
             result = self.fetch(dict(ser.validated_data))
         if not result.get("ok"):
@@ -468,7 +485,48 @@ class ChecksView(_DashboardView):
         for finding in result["findings"]:
             counts[finding["severity"]] += 1
         result["counts"] = counts
+        result["workflow_summary"] = workflow.annotate(self.project_id, result)
         return result
+
+
+class FindingStateView(APIView):
+    """Record what was decided about one finding of the connected project (status, owner, note, ticket link).
+
+    Needs the triage permission. It never changes what the rules find; the next run flags the finding as before.
+    """
+
+    permission_classes = [CanTriage]
+    throttle_classes = [DashboardThrottle]
+
+    def put(self, request: Request) -> Response:
+        ser = FindingStateSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+        d = ser.validated_data
+        settings = _session_settings(request)
+        if settings is None:
+            return Response({"ok": False, "message": "No project is connected."}, status=409)
+        project = settings.customer_project_id
+        try:
+            state = workflow.set_state(
+                project,
+                d["fingerprint"],
+                d["status"],
+                owner=d["owner"],
+                note=d["note"],
+                ticket_url=d["ticket_url"],
+                user=request.user.get_username(),
+                fallback={"title": d["title"], "resource": d["resource"] or ""},
+            )
+        except ValueError as exc:
+            return Response({"ok": False, "message": str(exc)}, status=400)
+        logger.info(
+            "finding workflow project=%s user=%s finding=%s status=%s",
+            mask_project_id(project),
+            request.user.pk,
+            d["fingerprint"],
+            d["status"],
+        )
+        return Response({"ok": True, "workflow": state})
 
 
 class ReportView(_DashboardView):
@@ -538,6 +596,10 @@ class ForecastView(_DashboardView):
     def fetch(self, params: dict[str, Any]) -> dict[str, Any]:
         return forecast_month_end()
 
+    def decorate(self, result: dict[str, Any]) -> dict[str, Any]:
+        result["budgets"] = budget.evaluate(result, _stored_budgets(self.project_id))
+        return result
+
 
 class HistoryView(APIView):
     """Stored check runs for the connected project, newest first, with what is new or resolved in each."""
@@ -550,3 +612,43 @@ class HistoryView(APIView):
         if settings is None:
             return Response({"ok": False, "message": "No project is connected."}, status=409)
         return Response({"ok": True, "runs": history.summarize(settings.customer_project_id)})
+
+
+class BudgetView(APIView):
+    """Monthly budgets for the connected project, per currency. Anyone with dashboard access reads; connecting a
+    project is required to change them, because they decide which alerts every user and the notification see."""
+
+    throttle_classes = [DashboardThrottle]
+
+    def get_permissions(self) -> list[BasePermission]:
+        return [(CanConnect if self.request.method == "PUT" else CanViewDashboard)()]
+
+    def get(self, request: Request) -> Response:
+        settings = _session_settings(request)
+        if settings is None:
+            return Response({"ok": False, "message": "No project is connected."}, status=409)
+        return Response({"ok": True, "budgets": _stored_budgets(settings.customer_project_id)})
+
+    def put(self, request: Request) -> Response:
+        settings = _session_settings(request)
+        if settings is None:
+            return Response({"ok": False, "message": "No project is connected."}, status=409)
+        try:
+            budgets = budget.parse_budgets(request.data.get("budgets") if hasattr(request.data, "get") else None)
+        except ValueError as exc:
+            return Response({"ok": False, "message": str(exc)}, status=400)
+        project = settings.customer_project_id
+        with transaction.atomic():  # replace the whole set, or change nothing
+            Budget.objects.filter(project_id=project).delete()
+            user = request.user.get_username()
+            Budget.objects.bulk_create(
+                Budget(project_id=project, currency=b["currency"], amount=b["amount"], updated_by=user)
+                for b in budgets
+            )
+        logger.info(
+            "budgets changed project=%s user=%s currencies=%s",
+            mask_project_id(project),
+            request.user.pk,
+            [b["currency"] for b in budgets],
+        )
+        return Response({"ok": True, "budgets": budgets})

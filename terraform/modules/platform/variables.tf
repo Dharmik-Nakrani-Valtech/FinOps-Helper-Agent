@@ -208,3 +208,155 @@ variable "cloud_build_service_account_email" {
     error_message = "cloud_build_service_account_email must be a service account email such as <name>@<project>.iam.gserviceaccount.com."
   }
 }
+
+variable "database" {
+  description = "The shared PostgreSQL database the web service and the notification job use, so findings decisions, budgets and notification state survive restarts and are seen by both. name and user are the database and user (created here when create_database is true). instance_connection_name is <project>:<region>:<instance> of an EXISTING Cloud SQL instance (its database and user must already exist, and the user's password goes in the <service>-db-password secret); leave it empty when create_database is true. With both empty/false the built-in SQLite file is used, which is lost on restart."
+  type = object({
+    instance_connection_name = string
+    name                     = string
+    user                     = string
+  })
+  default = {
+    instance_connection_name = ""
+    name                     = "finops"
+    user                     = "finops"
+  }
+
+  validation {
+    condition     = var.database.instance_connection_name == "" || can(regex("^[a-z][a-z0-9.:-]{4,60}:[a-z0-9-]+:[a-z][a-z0-9-]{0,96}$", var.database.instance_connection_name))
+    error_message = "database.instance_connection_name must look like <project>:<region>:<instance>, or be empty."
+  }
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9_]{0,62}$", var.database.name)) && can(regex("^[a-z][a-z0-9_]{0,62}$", var.database.user))
+    error_message = "database.name and database.user must be lowercase letters, digits and underscores, starting with a letter."
+  }
+}
+
+variable "notify_schedule" {
+  description = "Cron schedule (five fields, in notify_time_zone) on which a Cloud Run job runs `notify_findings --send`: new findings and budget alerts go to a chat webhook. Empty (default) creates nothing. Needs database.instance_connection_name, notify_allowed_hosts and the webhook URL added to the <service>-notify-webhook secret."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.notify_schedule == "" || can(regex("^\\S+( \\S+){4}$", var.notify_schedule))
+    error_message = "notify_schedule must be a five-field cron expression such as \"0 8 * * 1\" (Mondays at 08:00), or empty."
+  }
+}
+
+variable "notify_time_zone" {
+  description = "Time zone for notify_schedule (an IANA name such as Europe/London)."
+  type        = string
+  default     = "Etc/UTC"
+
+  validation {
+    condition     = can(regex("^[A-Za-z][A-Za-z0-9_+/-]{1,60}$", var.notify_time_zone))
+    error_message = "notify_time_zone must be an IANA time zone name such as Europe/London."
+  }
+}
+
+variable "notify_allowed_hosts" {
+  description = "Comma-separated domain allow-list for the webhook (FINOPS_NOTIFY_ALLOWED_HOSTS), for example hooks.slack.com. Required when notify_schedule is set; the app sends nothing to another host."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.notify_allowed_hosts == "" || can(regex("^[a-z0-9.-]+(,[a-z0-9.-]+)*$", var.notify_allowed_hosts))
+    error_message = "notify_allowed_hosts must be comma-separated domain names without spaces or schemes."
+  }
+}
+
+variable "notify_min_severity" {
+  description = "Lowest finding severity to announce (FINOPS_NOTIFY_MIN_SEVERITY)."
+  type        = string
+  default     = "medium"
+
+  validation {
+    condition     = contains(["low", "medium", "high"], var.notify_min_severity)
+    error_message = "notify_min_severity must be low, medium or high."
+  }
+}
+
+variable "notify_include_titles" {
+  description = "Include finding titles (which name resources) and budget amounts in the message (FINOPS_NOTIFY_INCLUDE_TITLES). Off by default: the message then carries counts and rule IDs only."
+  type        = bool
+  default     = false
+}
+
+variable "app_url" {
+  description = "https URL of the web app, shown as the link in notification messages (FINOPS_APP_URL). Optional."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.app_url == "" || can(regex("^https://[A-Za-z0-9.-]+(/[^ ]*)?$", var.app_url))
+    error_message = "app_url must be an https URL or empty."
+  }
+}
+
+variable "create_database" {
+  description = "Create a Cloud SQL for PostgreSQL instance (plus database, user, backups and the password secret) for the shared database. It costs money while it exists, about the price of a small VM even when idle. Leave database.instance_connection_name empty when this is true."
+  type        = bool
+  default     = false
+}
+
+variable "database_tier" {
+  description = "Machine tier of the new instance. db-f1-micro is the cheapest and is shared-core: fine for a pilot, not covered by Cloud SQL's availability SLA. Use a db-custom-<vCPU>-<MiB> tier for production."
+  type        = string
+  default     = "db-f1-micro"
+
+  validation {
+    condition     = can(regex("^db-(f1-micro|g1-small|custom-[0-9]+-[0-9]+)$", var.database_tier))
+    error_message = "database_tier must be db-f1-micro, db-g1-small or db-custom-<vCPU>-<MiB>."
+  }
+}
+
+variable "database_version" {
+  description = "PostgreSQL major version of the new instance. VERIFY with Google's current list of supported versions."
+  type        = string
+  default     = "POSTGRES_16"
+
+  validation {
+    condition     = can(regex("^POSTGRES_[0-9]{2}$", var.database_version))
+    error_message = "database_version must look like POSTGRES_16."
+  }
+}
+
+variable "database_availability" {
+  description = "ZONAL (one zone, cheaper) or REGIONAL (a standby in another zone, roughly double the price)."
+  type        = string
+  default     = "ZONAL"
+
+  validation {
+    condition     = contains(["ZONAL", "REGIONAL"], var.database_availability)
+    error_message = "database_availability must be ZONAL or REGIONAL."
+  }
+}
+
+variable "database_disk_gb" {
+  description = "Starting disk size in GB of the new instance; it grows automatically and cannot shrink."
+  type        = number
+  default     = 10
+
+  validation {
+    condition     = var.database_disk_gb >= 10 && var.database_disk_gb <= 1000 && floor(var.database_disk_gb) == var.database_disk_gb
+    error_message = "database_disk_gb must be a whole number from 10 to 1000."
+  }
+}
+
+variable "database_deletion_protection" {
+  description = "Block deletion of the new instance (in Terraform and in Cloud SQL). Keep true: it holds the app's data. To remove everything, set false, apply, then destroy."
+  type        = bool
+  default     = true
+}
+
+variable "database_password_version" {
+  description = "Counter for the generated database password. Raise it (2, 3, ...) and apply to generate and set a new one; restart the web service and re-run the notification job afterwards."
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = var.database_password_version >= 1 && floor(var.database_password_version) == var.database_password_version
+    error_message = "database_password_version must be a whole number of 1 or more."
+  }
+}

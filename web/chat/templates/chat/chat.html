@@ -8,7 +8,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230a1f44'/%3E%3Crect x='5' y='19' width='5' height='9' rx='1' fill='%2334c38f'/%3E%3Crect x='13' y='14' width='5' height='14' rx='1' fill='%2334c38f'/%3E%3Crect x='21' y='8' width='5' height='20' rx='1' fill='%2334c38f'/%3E%3Ccircle cx='9' cy='9' r='4' fill='%23f5b700'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="{% static 'chat/app.css' %}">
 </head>
-<body data-start="{{ start_tab }}">
+<body data-start="{{ start_tab }}" data-triage="{{ can_triage|yesno:'1,0' }}">
   <header class="top">
     <div class="brand">
       <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="18" width="6" height="11" rx="1.5"/><rect x="13" y="12" width="6" height="17" rx="1.5"/><rect x="23" y="6" width="6" height="23" rx="1.5"/><circle class="coin" cx="8" cy="8" r="5"/></svg>
@@ -114,15 +114,24 @@
               <option value="medium">Medium</option>
               <option value="low">Low</option>
             </select></div>
+          <div><label for="checks-status">Status</label>
+            <select id="checks-status">
+              <option value="" selected>All</option>
+              <option value="todo">Needs action (open, still detected)</option>
+              <option value="in_progress">In progress</option>
+              <option value="accepted">Accepted risk</option>
+              <option value="fixed">Marked fixed</option>
+            </select></div>
           <button class="primary" id="checks-load">Run checks</button>
           <button id="report-download">Download executive summary (.md)</button>
         </div>
         <div id="report-msg" class="hint" aria-live="polite"></div>
         <div id="checks-msg" class="hint" aria-live="polite"></div>
+        <div id="checks-workflow" class="hint" aria-live="polite"></div>
         <div id="checks-table"></div>
         <div id="checks-details"></div>
         <div id="checks-history"></div>
-        <div class="hint">Fixed rules run in code over your inventory, Cloud Monitoring and billing export; no AI model is involved. A finding is something to review with the resource owner, not a savings estimate. Thresholds are listed under "What was checked" and are set by the deployment.</div>
+        <div class="hint">Fixed rules run in code over your inventory, Cloud Monitoring and billing export; no AI model is involved. A finding is something to review with the resource owner, not a savings estimate. Thresholds are listed under "What was checked" and are set by the deployment. Status, owner and notes are team decisions saved per project: they never hide or change a finding, and the rules flag it again on every run.</div>
       </div>
     </section>
 
@@ -249,6 +258,13 @@
         <div class="grid3" id="rules-fields"></div>
         <p><button class="primary" id="rules-save">Save rule settings</button> <button id="rules-reset">Use deployment defaults</button></p>
         <div id="rules-msg" class="hint" aria-live="polite"></div>
+      </div>
+      <div class="card" id="budget-card">
+        <h2>Monthly budget for this project</h2>
+        <p class="hint">One budget per currency (net cost, after credits). The Overview forecast card compares the month-end projection range with it, and the scheduled notification (if configured) sends one alert per month and level: at risk, over, exceeded. Clear both boxes of a row to remove it. Saved per project and shown to every user of it.</p>
+        <div id="budget-rows"></div>
+        <p><button class="primary" id="budget-save">Save budgets</button></p>
+        <div id="budget-msg" class="hint" aria-live="polite"></div>
       </div>
     </section>
   </main>

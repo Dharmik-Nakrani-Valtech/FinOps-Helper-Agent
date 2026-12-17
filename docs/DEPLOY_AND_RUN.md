@@ -44,7 +44,7 @@ Browser --> Cloud Run URL (public + app login)      or      gcloud run services 
 
 1. An existing GCP project with a billing account linked.
 2. An account that can manage it: **Owner** is simplest. Narrower roles work only if they cover service usage, IAM and service accounts, Secret Manager, Cloud Run, Artifact Registry, BigQuery and Cloud Build.
-3. `gcloud` and `terraform` (1.5 or later) on PATH; Windows PowerShell 5.1 or PowerShell 7.
+3. `gcloud` and `terraform` (1.11 or later, for the write-only database password) on PATH; Windows PowerShell 5.1 or PowerShell 7.
 4. Sign in twice, **as the account from step 2**:
    ```powershell
    gcloud auth login
@@ -224,6 +224,40 @@ A new project has little to show. `terraform/envs/test_resources` creates a few 
 
 Pull the new code and re-run the **same** deploy command from 3.3 (including `-AllowPublicAccess`, `-Model` and the billing options: the inputs exist only for that run, so omitting one resets it to its default). It builds a new image tag and stage 2 rolls Cloud Run to it. No billing data or Terraform-managed resource is lost.
 
+### 5.1 Scheduled notifications (optional)
+
+Off by default. It sends new findings and budget alerts to a chat webhook on a schedule, through a Cloud Run job started by Cloud Scheduler (all in Terraform). It needs three things first:
+1. **A shared database** (see 5.2). Without it the job would forget what it already announced and would not see budgets or accepted risks, so Terraform refuses to create the job.
+2. **A webhook** (Slack-style incoming webhook; Teams is untested) and its domain.
+3. Security review from the Valtech security owner before enabling it for a customer (ASSUMPTIONS N1).
+
+Set these Terraform inputs (environment variables work with the deploy scripts, which pass the other inputs the same way; a `terraform.tfvars` in the env folder takes priority over them), then run the same deploy command as in 3.3:
+
+```bash
+export TF_VAR_create_database="true"            # or use an existing instance, see 5.2
+export TF_VAR_notify_schedule="0 8 * * 1"        # Mondays 08:00 in notify_time_zone
+export TF_VAR_notify_time_zone="Europe/London"
+export TF_VAR_notify_allowed_hosts="hooks.slack.com"
+export TF_VAR_app_url="https://<YOUR_SERVICE_URL>" # optional, linked in the message
+```
+
+After the apply, add the webhook URL (read from stdin, nothing is printed or stored in Terraform state), then redeploy or wait for the next revision:
+
+```bash
+printf '%s' "<WEBHOOK_URL>"  | gcloud secrets versions add finops-helper-notify-webhook  --data-file=- --project <PROJECT_ID>
+```
+
+Try it once by hand before relying on the schedule: `gcloud run jobs execute finops-helper-notify --region <REGION> --project <PROJECT_ID> --wait`, then read the execution's log in Cloud Logging (Cloud Run job `finops-helper-notify`). Remove the schedule by clearing `notify_schedule` and applying again. A failed run is not retried; see ASSUMPTIONS N8 to N12 for what is still unverified.
+
+### 5.2 Shared PostgreSQL database (optional, needed for 5.1)
+
+By default the app keeps its data (finding decisions, budgets, rule settings, check history, notification state) in a SQLite file inside the container, which is lost on restart and not shared between instances. Switch on a real database with one of:
+
+- **Create one here:** `export TF_VAR_create_database="true"`, then run the same deploy command as in 3.3. Terraform creates a Cloud SQL for PostgreSQL instance (`<service>-db`), a database and user (`finops`), daily backups with point-in-time recovery (7 days), and a generated 32-character password. The password goes straight into the `<service>-db-password` secret and the database as a write-only value: it never appears in the plan, the state or any output. The instance has a public IPv4 address with no authorized networks and TLS required, so it can only be reached through Cloud SQL's connector (which Cloud Run uses); no VPC is created. Defaults: `db-f1-micro` (cheapest, shared-core, no availability SLA, fine for a pilot), `POSTGRES_16`, one zone, 10 GB disk that grows. Change them with `database_tier` (use `db-custom-<vCPU>-<MiB>` for production), `database_version`, `database_availability` (`REGIONAL` adds a standby), `database_disk_gb`.
+- **Use one you already have:** leave `create_database` unset and set `export TF_VAR_database='{instance_connection_name="<PROJECT>:<REGION>:<INSTANCE>",name="finops",user="finops"}'`. The database and user must already exist; add the user's password with `printf '%s' "<DB_PASSWORD>" | gcloud secrets versions add finops-helper-db-password --data-file=- --project <PROJECT_ID>`.
+
+The web service creates the tables when it starts (`migrate`), so deploy the service before the first scheduled run. Cost: the instance bills while it exists, even when idle; check Google's current Cloud SQL pricing for your tier and region before enabling. Rotate the generated password by raising `database_password_version` (2, 3, ...) and applying, then restart the web service and re-run the job. A new instance name cannot be reused for about a week after deletion.
+
 ## 6. Rotate secrets or change a password
 
 - Django key: add a new version (`gcloud secrets versions add finops-helper-django-secret-key --data-file=<file>` with a file you delete afterwards), then redeploy so a new revision reads it. All sessions are signed out.
@@ -239,6 +273,8 @@ This setup analyses only the project it is deployed into. To analyse another pro
 terraform -chdir=terraform/envs/single_project workspace select <PROJECT_ID>
 terraform -chdir=terraform/envs/single_project destroy
 ```
+
+If you created the database (5.2) it is protected against deletion and holds the app's data: set `TF_VAR_database_deletion_protection="false"`, apply once, then destroy. Back it up first if you need the data.
 
 Destroy needs the same variables the deploy used (project, region and so on); the quickest way is to set them as `TF_VAR_...` environment variables, or ask for a destroy option to be added to the script. The billing dataset is protected: Terraform will not delete it while it holds tables. Delete it in BigQuery yourself if you really want it gone, then run destroy again. Turn off the billing export in Cloud Console separately.
 

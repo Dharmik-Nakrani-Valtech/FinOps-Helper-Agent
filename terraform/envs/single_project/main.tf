@@ -2,7 +2,7 @@
 # read-only customer identity. The platform SA email is wired automatically, so there is nothing to predict or copy.
 # Use scripts/deploy.ps1 (it runs the two stages this config needs); see docs/DEPLOY_AND_RUN.md.
 terraform {
-  required_version = ">= 1.5.0"
+  required_version = ">= 1.11.0"
 
   required_providers {
     google = {
@@ -67,6 +67,21 @@ module "platform" {
   partition_mode            = var.partition_mode
   vertex_ai_location        = var.vertex_ai_location
   grant_cloud_build_roles   = var.grant_cloud_build_roles
+
+  database                     = var.database
+  create_database              = var.create_database
+  database_tier                = var.database_tier
+  database_version             = var.database_version
+  database_availability        = var.database_availability
+  database_disk_gb             = var.database_disk_gb
+  database_deletion_protection = var.database_deletion_protection
+  database_password_version    = var.database_password_version
+  notify_schedule              = var.notify_schedule
+  notify_time_zone             = var.notify_time_zone
+  notify_allowed_hosts         = var.notify_allowed_hosts
+  notify_min_severity          = var.notify_min_severity
+  notify_include_titles        = var.notify_include_titles
+  app_url                      = var.app_url
 
   cloud_build_service_account_email = var.cloud_build_service_account_email
 

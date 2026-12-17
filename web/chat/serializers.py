@@ -8,6 +8,8 @@ from finops_agent.tools.billing import PERIODS, WINDOWS
 from finops_agent.tools.checks import CHECK_GROUPS
 from finops_agent.tools.metrics import MAX_DAYS, METRICS
 
+from .workflow import FINGERPRINT_RE, STATUSES
+
 MAX_MESSAGE_LEN = 1000
 
 
@@ -77,3 +79,15 @@ class ReportQuerySerializer(serializers.Serializer):
 
 class ForecastQuerySerializer(serializers.Serializer):
     """The forecast takes no parameters."""
+
+
+class FindingStateSerializer(serializers.Serializer):
+    """One decision about a finding. Title and resource are a fallback label; the server prefers its stored run."""
+
+    fingerprint = serializers.RegexField(FINGERPRINT_RE, max_length=40)
+    status = serializers.ChoiceField(choices=list(STATUSES))
+    owner = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
+    note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+    ticket_url = serializers.CharField(max_length=300, required=False, allow_blank=True, default="")
+    title = serializers.CharField(max_length=200, required=False, allow_blank=True, default="")
+    resource = serializers.CharField(max_length=200, required=False, allow_blank=True, allow_null=True, default="")

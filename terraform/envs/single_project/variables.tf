@@ -163,3 +163,95 @@ variable "cloud_build_service_account_email" {
   type        = string
   default     = ""
 }
+
+variable "database" {
+  description = "Shared PostgreSQL database: name and user (created here when create_database is true). instance_connection_name is <project>:<region>:<instance> of an EXISTING Cloud SQL instance whose database and user already exist (add the user's password to the <service>-db-password secret); leave it empty when create_database is true. With neither, the built-in SQLite file is used, which is lost on restart."
+  type = object({
+    instance_connection_name = string
+    name                     = string
+    user                     = string
+  })
+  default = {
+    instance_connection_name = ""
+    name                     = "finops"
+    user                     = "finops"
+  }
+}
+
+variable "notify_schedule" {
+  description = "Cron schedule (five fields) for the notification job: new findings and budget alerts to a chat webhook. Empty (default) creates nothing. Needs database, notify_allowed_hosts and the webhook URL in the <service>-notify-webhook secret."
+  type        = string
+  default     = ""
+}
+
+variable "notify_time_zone" {
+  description = "IANA time zone for notify_schedule."
+  type        = string
+  default     = "Etc/UTC"
+}
+
+variable "notify_allowed_hosts" {
+  description = "Comma-separated domain allow-list for the webhook, for example hooks.slack.com. Required when notify_schedule is set."
+  type        = string
+  default     = ""
+}
+
+variable "notify_min_severity" {
+  description = "Lowest finding severity to announce: low, medium or high."
+  type        = string
+  default     = "medium"
+}
+
+variable "notify_include_titles" {
+  description = "Include finding titles (which name resources) and budget amounts in the message. Off by default."
+  type        = bool
+  default     = false
+}
+
+variable "app_url" {
+  description = "https URL of the web app, linked in notification messages. Optional."
+  type        = string
+  default     = ""
+}
+
+variable "create_database" {
+  description = "Create a Cloud SQL for PostgreSQL instance (with database, user, daily backups and the password secret) for the shared database. It costs money while it exists. Leave database.instance_connection_name empty when true."
+  type        = bool
+  default     = false
+}
+
+variable "database_tier" {
+  description = "Machine tier of the new instance (db-f1-micro is cheapest, shared-core, no availability SLA; use db-custom-<vCPU>-<MiB> for production)."
+  type        = string
+  default     = "db-f1-micro"
+}
+
+variable "database_version" {
+  description = "PostgreSQL version of the new instance, for example POSTGRES_16."
+  type        = string
+  default     = "POSTGRES_16"
+}
+
+variable "database_availability" {
+  description = "ZONAL or REGIONAL (a standby in another zone, about double the price)."
+  type        = string
+  default     = "ZONAL"
+}
+
+variable "database_disk_gb" {
+  description = "Starting disk size in GB (10 to 1000); grows automatically, cannot shrink."
+  type        = number
+  default     = 10
+}
+
+variable "database_deletion_protection" {
+  description = "Block deletion of the new instance. To remove everything, set false, apply, then destroy."
+  type        = bool
+  default     = true
+}
+
+variable "database_password_version" {
+  description = "Raise (2, 3, ...) and apply to generate and set a new database password."
+  type        = number
+  default     = 1
+}

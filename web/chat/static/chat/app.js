@@ -634,6 +634,115 @@ $("recs-load").addEventListener("click", async () => {
 /* ---------- checks (fixed rules in code, no LLM) ---------- */
 const SEVERITY_ORDER = { high: 0, medium: 1, low: 2 };
 let checksData = null;
+let triageOpen = null; // fingerprint of the finding whose editor is open
+
+/* Finding workflow: team decisions (status, owner, note, ticket) saved per project. They only annotate a finding;
+   the rules still flag it on every run. Everything is built with textContent. */
+const CAN_TRIAGE = document.body.dataset.triage === "1";
+const WF_LABELS = {
+  open: "Open", in_progress: "In progress", accepted: "Accepted risk", fixed: "Marked fixed",
+  still_detected: "Fixed, still detected",
+};
+const WF_HINTS = {
+  still_detected: "Marked fixed, but the rules still flag it. Billing and 14-day CPU data lag, so a few days is normal; if it persists, the fix did not work.",
+};
+
+function wfStatus(f) {
+  const w = f.workflow;
+  return !w ? "open" : w.still_detected ? "still_detected" : w.status;
+}
+
+function wfCell(f) {
+  const td = el("td");
+  const st = wfStatus(f);
+  const badge = el("span", `wf wf-${st}`, WF_LABELS[st]);
+  if (WF_HINTS[st]) badge.title = WF_HINTS[st];
+  td.append(badge);
+  const w = f.workflow;
+  if (w) {
+    if (w.owner) td.append(el("div", "hint", `Owner: ${w.owner}`));
+    if (w.note) td.append(el("div", "hint", w.note));
+    if (/^https:\/\//.test(w.ticket_url)) {
+      const a = el("a", null, "Ticket");
+      a.href = w.ticket_url; a.target = "_blank"; a.rel = "noopener noreferrer";
+      td.append(el("div", "hint")); td.lastChild.append(a);
+    }
+    td.append(el("div", "hint", `${w.updated_by || "someone"}, ${w.updated_at.replace("T", " ").slice(0, 16)} UTC`));
+  }
+  return td;
+}
+
+function triageEditor(f, columns) {
+  const tr = el("tr", "triage-row");
+  const td = el("td"); td.colSpan = columns;
+  const w = f.workflow || {};
+  const field = (label, node) => { const d = el("div"); d.append(el("label", null, label), node); return d; };
+  const status = el("select");
+  Object.entries(WF_LABELS).filter(([k]) => k !== "still_detected").forEach(([k, v]) => {
+    const o = el("option", null, k === "open" ? "Open (clear decision)" : v); o.value = k;
+    if (k === (w.status || "open")) o.selected = true;
+    status.append(o);
+  });
+  const owner = el("input"); owner.maxLength = 100; owner.value = w.owner || ""; owner.placeholder = "Person or team";
+  const note = el("input"); note.maxLength = 500; note.value = w.note || "";
+  note.placeholder = "Why, or what was done (required to accept a risk). No secrets.";
+  const ticket = el("input"); ticket.maxLength = 300; ticket.value = w.ticket_url || ""; ticket.placeholder = "https://...";
+  const save = el("button", "primary", "Save");
+  const cancel = el("button", null, "Cancel");
+  const msg = el("span", "hint");
+  const form = el("div", "filters");
+  form.append(field("Status", status), field("Owner", owner), field("Note", note), field("Ticket link (https)", ticket), save, cancel, msg);
+  cancel.addEventListener("click", () => { triageOpen = null; renderChecks(); });
+  save.addEventListener("click", () => saveFinding(f, {
+    status: status.value, owner: owner.value, note: note.value, ticket_url: ticket.value,
+  }, save, msg));
+  td.append(form);
+  tr.append(td);
+  return tr;
+}
+
+async function saveFinding(f, vals, btn, msg) {
+  btn.disabled = true; msg.textContent = "Saving...";
+  const r = await fetch("/api/dashboard/finding", {
+    method: "PUT",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
+    body: JSON.stringify({ fingerprint: f.fp, title: f.title, resource: f.resource || "", ...vals }),
+  });
+  let data = {};
+  try { data = await r.json(); } catch (_) { /* non-JSON error page */ }
+  if (r.status === 200 && data.ok) {
+    f.workflow = data.workflow;
+    if (f.workflow) f.workflow.still_detected = f.workflow.status === "fixed"; // it is on this page, so it is flagged
+    triageOpen = null;
+    recountWorkflow();
+    renderChecks();
+  } else {
+    msg.textContent = describeError(r.status, data);
+    btn.disabled = false;
+  }
+}
+
+/* Counts of the findings on the page after a local change; the server's confirmed-fixed and gone counts stay. */
+function recountWorkflow() {
+  const prev = checksData.workflow_summary;
+  if (!prev) return;
+  const c = { open: 0, in_progress: 0, accepted: 0, still_detected: 0, confirmed_fixed: prev.confirmed_fixed, gone: prev.gone };
+  checksData.findings.forEach((f) => { c[wfStatus(f)] += 1; });
+  checksData.workflow_summary = c;
+}
+
+function renderWorkflowSummary() {
+  const box = $("checks-workflow");
+  const c = checksData && checksData.workflow_summary;
+  if (!c) { box.textContent = ""; return; }
+  const parts = [
+    `${c.open} open`, `${c.in_progress} in progress`, `${c.accepted} accepted risk`,
+    `${c.still_detected} marked fixed but still detected`, `${c.confirmed_fixed} confirmed fixed`,
+  ];
+  if (c.gone) parts.push(`${c.gone} no longer flagged without being marked fixed`);
+  box.textContent = `Findings by status: ${parts.join(", ")}.`;
+}
 
 function renderChecks() {
   const table = $("checks-table");
@@ -646,18 +755,26 @@ function renderChecks() {
     ? `${c.high} high, ${c.medium} medium, ${c.low} low`
     : "no findings";
   const wanted = $("checks-severity").value;
+  const wantedStatus = $("checks-status").value;
+  const statusMatches = (f) => {
+    const st = wfStatus(f);
+    if (wantedStatus === "todo") return st === "open" || st === "still_detected";
+    if (wantedStatus === "fixed") return st === "fixed" || st === "still_detected"; // a finding on the page is still flagged
+    return !wantedStatus || st === wantedStatus;
+  };
+  renderWorkflowSummary();
   const findings = data.findings
-    .filter((f) => !wanted || f.severity === wanted)
+    .filter((f) => (!wanted || f.severity === wanted) && statusMatches(f))
     .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
   const notes = [];
   if (!findings.length) {
     notes.push(data.findings.length
-      ? "No findings with this severity."
+      ? "No findings with this severity and status."
       : `No findings: the ${data.rules_run.length} rule(s) that ran (${data.rules_run.join(", ") || "none"}) found nothing to flag.`);
   } else {
     const t = el("table", "data-table");
     const head = el("tr");
-    ["Severity", "Rule", "Finding", "Resource", "Confidence", "What to do", ""].forEach((h) => head.append(el("th", null, h)));
+    ["Severity", "Rule", "Finding", "Resource", "Confidence", "What to do", "Status", ""].forEach((h) => head.append(el("th", null, h)));
     t.append(head);
     findings.forEach((f) => {
       const tr = el("tr");
@@ -672,7 +789,13 @@ function renderChecks() {
       tr.append(el("td", null, f.resource || ""));
       tr.append(el("td", null, f.confidence));
       tr.append(el("td", null, f.recommended_action));
+      tr.append(wfCell(f));
       const act = el("td");
+      if (CAN_TRIAGE) {
+        const tb = el("button", null, "Triage");
+        tb.addEventListener("click", () => { triageOpen = triageOpen === f.fp ? null : f.fp; renderChecks(); });
+        act.append(tb);
+      }
       if (TABS.includes("chat")) {
         const b = el("button", null, "Explain");
         b.addEventListener("click", () => ask(`Explain this finding and what to check before acting on it: ${f.title}. ${f.evidence.join(" ")}`.slice(0, 1000)));
@@ -680,6 +803,7 @@ function renderChecks() {
       }
       tr.append(act);
       t.append(tr);
+      if (CAN_TRIAGE && triageOpen === f.fp) t.append(triageEditor(f, 8));
     });
     table.append(t);
   }
@@ -738,6 +862,7 @@ async function loadChecks() {
     loadHistory();
   } else {
     checksData = null;
+    $("checks-workflow").textContent = "";
     $("checks-table").replaceChildren(); $("checks-details").replaceChildren();
     $("checks-total").textContent = "";
     $("checks-msg").textContent = describeError(status, data);
@@ -769,6 +894,7 @@ async function downloadReport() {
 $("report-download").addEventListener("click", downloadReport);
 $("checks-load").addEventListener("click", loadChecks);
 $("checks-severity").addEventListener("change", renderChecks);
+$("checks-status").addEventListener("change", renderChecks);
 
 /* ---------- tabs ---------- */
 // Only the tabs this user may open are rendered, so build the list from the page.
@@ -991,6 +1117,8 @@ function failureText(status, data) {
   return data && data.ok === false && data.message ? data.message : describeError(status, data);
 }
 
+const BUDGET_LABELS = { ok: "Within budget", at_risk: "At risk", over: "Over budget", exceeded: "Budget exceeded", no_data: "No data" };
+
 function renderForecast({ status, data }) {
   const box = $("forecast-body");
   box.replaceChildren();
@@ -998,6 +1126,12 @@ function renderForecast({ status, data }) {
   data.rows.forEach((r) => {
     box.append(el("div", null, r.summary));
   });
+  (data.budgets || []).forEach((b) => {
+    const line = el("div", "budget-line");
+    line.append(el("span", `bud bud-${b.status}`, BUDGET_LABELS[b.status] || b.status), " ", b.summary);
+    box.append(line);
+  });
+  if (!(data.budgets || []).length) box.append(el("div", "hint", "No monthly budget is set. An administrator can set one on the Connection tab."));
   const det = el("details", "chart-table");
   det.append(el("summary", null, "How this is calculated"));
   data.assumptions.forEach((a) => det.append(el("div", "hint", a)));
@@ -1327,12 +1461,65 @@ function renderRuleFields(fields) {
 }
 
 async function loadRuleSettings() {
+  loadBudgets();
   const r = await fetch("/api/rule-settings", { credentials: "same-origin" });
   let data = {};
   try { data = await r.json(); } catch (_) { /* non-JSON error page */ }
   if (r.status === 200 && data.ok) { renderRuleFields(data.fields); $("rules-msg").textContent = ""; }
   else $("rules-msg").textContent = describeError(r.status, data);
 }
+
+/* ---------- monthly budgets (Connection tab): compared with the month-end forecast ---------- */
+const MAX_BUDGET_ROWS = 5;
+
+function renderBudgetRows(budgets) {
+  const box = $("budget-rows");
+  box.replaceChildren();
+  const rows = budgets.slice(0, MAX_BUDGET_ROWS).map((b) => ({ currency: b.currency, amount: String(b.amount) }));
+  while (rows.length < Math.min(MAX_BUDGET_ROWS, budgets.length + 1)) rows.push({ currency: "", amount: "" });
+  rows.forEach((r) => {
+    const wrap = el("div", "budget-row");
+    const cur = el("input"); cur.maxLength = 3; cur.placeholder = "USD"; cur.value = r.currency;
+    cur.setAttribute("aria-label", "Budget currency (3 letters)"); cur.dataset.field = "currency";
+    const amt = el("input"); amt.type = "number"; amt.min = "0"; amt.step = "0.01"; amt.placeholder = "Monthly budget"; amt.value = r.amount;
+    amt.setAttribute("aria-label", "Monthly budget amount"); amt.dataset.field = "amount";
+    wrap.append(cur, amt);
+    box.append(wrap);
+  });
+}
+
+async function loadBudgets() {
+  const { status, data } = await getJson("/api/budgets");
+  if (status === 200 && data.ok) { renderBudgetRows(data.budgets); $("budget-msg").textContent = ""; }
+  else $("budget-msg").textContent = describeError(status, data);
+}
+
+async function saveBudgets() {
+  const budgets = [];
+  for (const row of $("budget-rows").querySelectorAll(".budget-row")) {
+    const currency = row.querySelector("[data-field=currency]").value.trim();
+    const amount = row.querySelector("[data-field=amount]").value.trim();
+    if (!currency && !amount) continue;
+    budgets.push({ currency, amount: amount === "" ? null : Number(amount) });
+  }
+  const r = await fetch("/api/budgets", {
+    method: "PUT",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
+    body: JSON.stringify({ budgets }),
+  });
+  let data = {};
+  try { data = await r.json(); } catch (_) { /* non-JSON error page */ }
+  if (r.status === 200 && data.ok) {
+    renderBudgetRows(data.budgets);
+    $("budget-msg").textContent = data.budgets.length ? "Saved. The forecast card and the scheduled notification use it." : "All budgets removed.";
+    loaded.overview = false;
+  } else {
+    $("budget-msg").textContent = describeError(r.status, data);
+  }
+}
+
+$("budget-save").addEventListener("click", saveBudgets);
 
 async function saveRuleSettings(reset) {
   const overrides = {};

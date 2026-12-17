@@ -17,13 +17,14 @@ ADMINISTRATOR = "Administrator"
 ROLE_PERMISSIONS: dict[str, list[str]] = {
     # Read the dashboard tabs only; no model calls, cannot change the connected project.
     VIEWER: ["chat.view_dashboard"],
-    # Viewer plus the AI chat (which costs model calls).
-    ANALYST: ["chat.view_dashboard", "chat.use_chat"],
+    # Viewer plus the AI chat (which costs model calls) and triaging findings (owner, status, accepted risk).
+    ANALYST: ["chat.view_dashboard", "chat.use_chat", "chat.triage_findings"],
     # Analyst plus connecting projects and managing non-superuser accounts (needs "staff status" to open /admin/).
     ADMINISTRATOR: [
         "chat.view_dashboard",
         "chat.use_chat",
         "chat.connect_project",
+        "chat.triage_findings",
         "auth.view_user",
         "auth.add_user",
         "auth.change_user",
