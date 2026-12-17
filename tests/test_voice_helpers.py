@@ -25,6 +25,8 @@ def run_helper(expression: str):
     [
         ("Stop.", "stop"),
         ("stop listening", "stop"),
+        ("Hang up", "stop"),
+        ("Goodbye", "stop"),
         ("Never mind!", "cancel"),
         ("Repeat that", "repeat"),
         ("stop the forecast job", None),  # only a whole utterance is a command

@@ -196,12 +196,13 @@ const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
 const canListen = Boolean(SpeechRec);
 const canSpeak = "speechSynthesis" in window && "SpeechSynthesisUtterance" in window;
 const convBtn = $("voice-conv"), speakToggle = $("speak-toggle"), speakStop = $("speak-stop");
-const speakLast = $("speak-last"), voiceCancel = $("voice-cancel"), voiceMsg = $("voice-msg");
+const speakLast = $("speak-last"), voiceMsg = $("voice-msg");
+const muteBtn = $("voice-mute"), skipBtn = $("voice-skip"), endBtn = $("voice-end"), callClock = $("voice-clock");
 const popup = $("voice-popup"), popupPhase = $("voice-phase"), popupText = $("voice-popup-text"), popupHint = $("voice-popup-hint");
 const voiceSelect = $("voice-select"), rateInput = $("voice-rate");
-const SEND_GRACE_MS = 2500; // time to cancel a spoken question before it is sent
-const MAX_VOICE_TURNS = 10; // questions per voice conversation: each one is a model call
-const MAX_SILENCES = 2; // quiet listening rounds in a row before the conversation ends
+const MAX_VOICE_TURNS = 20; // questions per call: each one is a model call
+const MAX_CALL_MINUTES = 15; // longest call
+const MAX_SILENCES = 2; // quiet listening rounds in a row before the assistant hangs up
 const VOICE_ERRORS = {
   "not-allowed": "Microphone access is blocked. Allow it for this site in the browser, then try again.",
   "service-not-allowed": "Speech recognition is not allowed in this browser or by its settings.",
@@ -218,7 +219,7 @@ function normalizeSpeech(text) {
 
 // Only a whole utterance is a command, so a real question that contains "stop" is never swallowed.
 const VOICE_COMMANDS = {
-  stop: ["stop", "stop listening", "exit", "end conversation", "end voice conversation", "goodbye", "good bye"],
+  stop: ["stop", "stop listening", "exit", "end call", "end the call", "hang up", "goodbye", "good bye", "bye", "bye bye"],
   cancel: ["cancel", "never mind", "nevermind", "scratch that", "discard"],
   repeat: ["repeat", "repeat that", "say that again", "read that again", "read it again", "again"],
 };
@@ -249,16 +250,15 @@ function plainForSpeech(text) {
 }
 /* voice-helpers:end */
 
-const conv = { active: false, turns: 0, id: 0 };
+const conv = { active: false, turns: 0, id: 0, muted: false, unmute: null, startedAt: 0 };
 let recognizer = null;
 let lastAnswer = "";
-let pendingCancel = null; // set while a spoken question waits to be sent
 let speakDone = null; // resolves the current spoken answer
 
 function setVoiceMsg(text) { voiceMsg.textContent = text; }
 
 // The popup shows what the assistant is doing: listening (pulsing microphone), sending, thinking, speaking.
-const PHASES = { listening: "Listening", sending: "Sending", thinking: "Thinking", speaking: "Speaking" };
+const PHASES = { calling: "Calling", listening: "Listening", thinking: "Thinking", speaking: "Speaking", muted: "Muted" };
 function setPhase(phase, text, hint) {
   popup.className = `voice-popup phase-${phase}`;
   popupPhase.textContent = PHASES[phase];
@@ -267,7 +267,7 @@ function setPhase(phase, text, hint) {
 }
 
 if (canListen || canSpeak) { $("voice-row").hidden = false; $("voice-hint").hidden = false; }
-if (canListen) convBtn.hidden = false;
+if (canListen && canSpeak) convBtn.hidden = false; // a call needs both: hearing you and answering aloud
 if (canSpeak) {
   speakLast.hidden = false;
   $("speak-label").hidden = false;
@@ -371,91 +371,138 @@ function voiceUi() {
   popup.hidden = !conv.active;
 }
 
-// A spoken question waits briefly so it can be cancelled before it costs a model call.
-function graceToSend(text) {
-  return new Promise((resolve) => {
-    setPhase("sending", text, "Press Cancel or Escape to discard.");
-    voiceCancel.hidden = false;
-    const timer = setTimeout(() => finish(true), SEND_GRACE_MS);
-    function finish(send) {
-      clearTimeout(timer);
-      voiceCancel.hidden = true;
-      pendingCancel = null;
-      resolve(send);
-    }
-    pendingCancel = () => finish(false);
-  });
+/* ----- the call ----- */
+// Short phone-style tones from the browser's audio (no audio files). Each step is a chord played for `ms`.
+let audioCtx = null;
+function tone(steps, ms) {
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const start = audioCtx.currentTime;
+    steps.forEach((chord, i) => chord.forEach((hz) => {
+      const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+      osc.frequency.value = hz;
+      gain.gain.value = 0.04; // quiet
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(start + (i * ms) / 1000);
+      osc.stop(start + ((i + 1) * ms) / 1000 - 0.02);
+    }));
+    return new Promise((resolve) => setTimeout(resolve, steps.length * ms));
+  } catch (_) {
+    return Promise.resolve(); // no audio output: the call still works
+  }
 }
+const RING = [[440, 480], [440, 480], [440, 480]];
+const HANG_UP = [[480, 620], [], [480, 620]];
 
-function clearQuestionBox() { msgInput.value = ""; updateCounter(); }
+const clock = (ms) => {
+  const total = Math.floor(ms / 1000);
+  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+};
 
-// Hands-free loop: listen, send, read the answer aloud, listen again. Bounded and always stoppable.
+let callTimer = null;
+function startTimer() {
+  const began = Date.now();
+  callTimer = setInterval(() => { callClock.textContent = clock(Date.now() - began); }, 1000);
+  callClock.textContent = "00:00";
+}
+function stopTimer() { clearInterval(callTimer); callTimer = null; }
+
+function setMuted(on) {
+  conv.muted = on;
+  muteBtn.setAttribute("aria-pressed", on ? "true" : "false");
+  muteBtn.textContent = on ? "Unmute" : "Mute";
+  if (on) {
+    if (recognizer) recognizer.abort(); // stop listening at once
+    setPhase("muted", "", "Your microphone is muted. Press Unmute to carry on.");
+  } else if (conv.unmute) {
+    conv.unmute();
+  }
+}
+function waitUntilUnmuted() { return new Promise((resolve) => { conv.unmute = () => { conv.unmute = null; resolve(); }; }); }
+
+// A phone call: it rings, answers, then you simply talk and it talks back until you hang up.
+// Bounded: at most MAX_VOICE_TURNS questions and MAX_CALL_MINUTES, hangs up after two silences, and every
+// question is a model call.
 async function converse() {
   const id = ++conv.id;
-  const alive = () => conv.active && conv.id === id; // a newer conversation must not be ended by this one unwinding
+  const alive = () => conv.active && conv.id === id; // a newer call must not be ended by this one unwinding
   conv.active = true;
   conv.turns = 0;
+  conv.muted = false;
+  muteBtn.setAttribute("aria-pressed", "false");
+  muteBtn.textContent = "Mute";
   let silences = 0;
   let ending = "";
+  callClock.textContent = "Calling...";
+  setPhase("calling", "", "");
   voiceUi();
-  while (alive() && conv.turns < MAX_VOICE_TURNS) {
-    setPhase("listening", "", "Say your question. Say \"stop\" to end, or \"repeat\" to hear the last answer again.");
-    const heard = listenOnce();
-    voiceUi();
-    const { text, error } = await heard;
-    if (!alive()) break;
-    if (error && error !== "no-speech") { ending = VOICE_ERRORS[error] || `Voice input stopped (${error}).`; break; }
-    if (!text) {
-      silences += 1;
-      if (silences >= MAX_SILENCES) { ending = "Nothing was heard, so the voice conversation ended."; break; }
-      continue;
+  await tone(RING, 450);
+  if (alive()) {
+    startTimer();
+    const startedAt = Date.now();
+    conv.startedAt = startedAt;
+    setPhase("speaking", "", "Say \"goodbye\" or press End call to hang up.");
+    await speakAsync("Hi, FinOps Helper here. What would you like to know?");
+    while (alive() && conv.turns < MAX_VOICE_TURNS && Date.now() - startedAt < MAX_CALL_MINUTES * 60000) {
+      if (conv.muted) { await waitUntilUnmuted(); if (!alive()) break; }
+      setPhase("listening", "", "Go ahead. Say \"repeat\" to hear the last answer again, or \"goodbye\" to end the call.");
+      const heard = listenOnce();
+      voiceUi();
+      const { text, error } = await heard;
+      if (!alive()) break;
+      if (conv.muted) continue; // the microphone was muted while listening: wait, do not count it as silence
+      if (error && error !== "no-speech") { ending = VOICE_ERRORS[error] || `Voice input stopped (${error}).`; break; }
+      if (!text) {
+        silences += 1;
+        if (silences >= MAX_SILENCES) { await speakAsync("I can't hear you, so I'll hang up now. Goodbye."); break; }
+        await speakAsync("Are you still there?");
+        continue;
+      }
+      silences = 0;
+      const command = voiceCommand(text);
+      clearQuestionBox();
+      if (command === "stop") { await speakAsync("Goodbye."); break; }
+      if (command === "cancel") continue; // "never mind": nothing was sent
+      if (command === "repeat") {
+        if (lastAnswer) { setPhase("speaking", "", "Press Skip to interrupt."); await speakAsync(lastAnswer); }
+        continue;
+      }
+      conv.turns += 1;
+      setPhase("thinking", text, "");
+      const answer = await ask(text);
+      if (!alive()) break;
+      if (answer === null) { ending = "That question could not be answered, so the call ended."; break; }
+      setPhase("speaking", "", "Press Skip to interrupt.");
+      await speakAsync(answer);
     }
-    silences = 0;
-    const command = voiceCommand(text);
-    if (command === "stop") break;
-    clearQuestionBox();
-    if (command === "cancel") { setVoiceMsg("Discarded."); continue; }
-    if (command === "repeat") {
-      if (lastAnswer) { setPhase("speaking", "", "Say \"stop\" or press End to stop."); await speakAsync(lastAnswer); }
-      continue;
-    }
-    msgInput.value = text.slice(0, 1000);
-    updateCounter();
-    const send = await graceToSend(text);
-    if (!alive()) break;
-    clearQuestionBox();
-    if (!send) { setVoiceMsg("Discarded."); continue; }
-    conv.turns += 1;
-    setPhase("thinking", text, "");
-    const answer = await ask(text);
-    if (!alive()) break;
-    if (answer === null) { ending = "That question could not be answered, so the voice conversation paused."; break; }
-    setPhase("speaking", "", "Say \"stop\" or press End to stop.");
-    await speakAsync(answer);
+    if (alive() && conv.turns >= MAX_VOICE_TURNS) ending = `The call ended after ${MAX_VOICE_TURNS} questions. Call again to continue.`;
+    if (alive() && Date.now() - startedAt >= MAX_CALL_MINUTES * 60000) ending = `The call ended after ${MAX_CALL_MINUTES} minutes. Call again to continue.`;
   }
-  if (alive() && conv.turns >= MAX_VOICE_TURNS) ending = `Voice conversation ended after ${MAX_VOICE_TURNS} questions. Start it again to continue.`;
   if (conv.id !== id) return;
+  const wasConnected = callTimer !== null;
   conv.active = false;
+  stopTimer();
   stopSpeaking();
-  voiceCancel.hidden = true;
   voiceUi();
   setVoiceMsg(ending);
+  if (wasConnected) await tone(HANG_UP, 220);
 }
 
 function endConversation() {
   conv.active = false;
   if (recognizer) recognizer.abort();
-  if (pendingCancel) pendingCancel();
+  if (conv.unmute) conv.unmute();
   stopSpeaking();
 }
 
-convBtn.addEventListener("click", () => { if (conv.active) endConversation(); else converse(); }); // one click starts talking
-voiceCancel.addEventListener("click", () => { if (pendingCancel) pendingCancel(); });
-$("voice-end").addEventListener("click", endConversation);
+convBtn.addEventListener("click", () => { if (conv.active) endConversation(); else converse(); }); // one click places the call
+endBtn.addEventListener("click", endConversation);
+muteBtn.addEventListener("click", () => setMuted(!conv.muted));
+skipBtn.addEventListener("click", stopSpeaking); // cut the assistant off; the call goes back to listening
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
-  if (pendingCancel) pendingCancel();
-  else if (conv.active) endConversation();
+  if (conv.active) endConversation();
   else { stopSpeaking(); if (recognizer) recognizer.abort(); }
 });
 
@@ -1255,6 +1302,7 @@ const RULE_LABELS = {
   spike_pct: "Spend rise, % or more",
   concentration_pct: "One service's share of spend, % or more",
   credits_pct: "Credits as share of gross spend, % or more",
+  anomaly_score: "Daily cost anomaly: spreads above typical day (1 to 100)",
   min_amount: "Minimum amount to flag (billing currency)",
 };
 

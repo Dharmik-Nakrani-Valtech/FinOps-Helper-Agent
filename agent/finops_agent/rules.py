@@ -21,11 +21,14 @@ from .tools.assets import ASSET_TYPES, LABEL_KEY_RE
 MAX_REQUIRED_LABELS = 5  # each key costs one billing query
 MAX_FINDINGS_PER_RULE = 10
 MAX_EXAMPLES = 5
+ANOMALY_BASELINE_DAYS = 28  # complete days before the day being judged
+ANOMALY_MIN_ACTIVE_DAYS = 14  # baseline days with positive cost needed; fewer is a new or sporadic group
+ANOMALY_MIN_SPREAD_PCT = 5.0  # the spread is never taken as less than this share of the typical day
 
 RULES_BY_GROUP: dict[str, tuple[str, ...]] = {
     "labels": ("LBL-001", "LBL-002"),
     "utilization": ("UTIL-001", "UTIL-002"),
-    "spend": ("SPEND-001", "SPEND-002", "SPEND-003"),
+    "spend": ("SPEND-001", "SPEND-002", "SPEND-003", "SPEND-004"),
 }
 
 
@@ -41,6 +44,7 @@ class Thresholds:
     spike_pct: float = 30.0
     concentration_pct: float = 60.0  # one service's share of net spend
     credits_pct: float = 20.0  # credits as a share of gross spend
+    anomaly_score: float = 4.0  # SPEND-004: how many robust standard deviations above the typical day
     min_amount: float = 50.0  # materiality, in the billing currency; smaller amounts never raise a finding
 
     def as_dict(self) -> dict[str, Any]:
@@ -83,6 +87,7 @@ def base_thresholds() -> Thresholds:
         spike_pct=_number("FINOPS_SPIKE_PCT", default.spike_pct, 0.0, 10000.0),
         concentration_pct=_number("FINOPS_CONCENTRATION_PCT", default.concentration_pct, 0.0, 100.0),
         credits_pct=_number("FINOPS_CREDITS_PCT", default.credits_pct, 0.0, 100.0),
+        anomaly_score=_number("FINOPS_ANOMALY_SCORE", default.anomaly_score, 1.0, 100.0),
         min_amount=_number("FINOPS_MIN_AMOUNT", default.min_amount, 0.0, 1e9),
     )
 
@@ -96,6 +101,7 @@ NUMERIC_BOUNDS: dict[str, tuple[float, float]] = {
     "spike_pct": (0.0, 10000.0),
     "concentration_pct": (0.0, 100.0),
     "credits_pct": (0.0, 100.0),
+    "anomaly_score": (1.0, 100.0),
     "min_amount": (0.0, 1e9),
 }
 OVERRIDABLE = ("required_labels", *NUMERIC_BOUNDS)
@@ -388,3 +394,64 @@ def check_credit_dependence(summary: dict[str, Any], threshold_pct: float, min_a
             )
         )
     return findings
+
+
+def _median(values: list[float]) -> float:
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    return ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+
+
+def check_cost_anomalies(series: dict[str, Any], score_limit: float, min_amount: float) -> list[Finding]:
+    """SPEND-004: the latest complete day costs far more than the group's own typical day.
+
+    Typical day = median of the 28 days before it; spread = 1.4826 x the median absolute deviation (a robust
+    standard deviation, so earlier spikes barely move it), at least 5% of the typical day. A finding needs the
+    excess to be at least `min_amount` AND at least `score_limit` spreads. Groups with fewer than 14 active baseline
+    days are skipped (new spend is SPEND-001's job). Only increases are flagged.
+    """
+    days = series["days"]
+    if len(days) < ANOMALY_BASELINE_DAYS + 1:
+        return []
+    latest_day = days[-1]
+    base_from, base_to = days[-ANOMALY_BASELINE_DAYS - 1], days[-2]
+    hits: list[tuple[float, Finding]] = []
+    for row in series["series"]:
+        values = row["values"][-ANOMALY_BASELINE_DAYS - 1 :]
+        baseline, latest = values[:-1], values[-1]
+        if sum(1 for v in baseline if v > 0) < ANOMALY_MIN_ACTIVE_DAYS:
+            continue
+        typical = _median(baseline)
+        if typical <= 0:
+            continue
+        spread = max(1.4826 * _median([abs(v - typical) for v in baseline]), typical * ANOMALY_MIN_SPREAD_PCT / 100)
+        excess = latest - typical
+        score = excess / spread
+        if excess < min_amount or score < score_limit:
+            continue
+        cur, name = row["currency"], str(row["group_key"])
+        hits.append(
+            (
+                excess,
+                Finding(
+                    rule_id="SPEND-004",
+                    title=f"Unusual daily cost on {name}: {latest / typical:.1f}x its typical day",
+                    category="spend",
+                    severity="medium",
+                    confidence="medium",
+                    resource=name,
+                    evidence=[
+                        f"{latest_day}: {latest:,.2f} {cur}, against a typical day of {typical:,.2f} {cur} "
+                        f"(+{excess:,.2f} {cur}, {score:.1f} spreads above; threshold {score_limit:g}).",
+                        f"Typical day = median of {base_from} to {base_to} (UTC usage days, net of credits).",
+                    ],
+                    recommended_action=(
+                        "Find what changed on that day (new or resized workload, traffic burst, misconfiguration, "
+                        "one-off charge) and watch the next days; it may be a single-day event or the new normal."
+                    ),
+                    source=str(series["data_source"]),
+                ),
+            )
+        )
+    hits.sort(key=lambda h: -h[0])
+    return [f for _, f in hits][:MAX_FINDINGS_PER_RULE]

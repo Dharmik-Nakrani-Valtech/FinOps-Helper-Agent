@@ -105,6 +105,23 @@ class ChangeBreakdown(BaseModel):
     contributors: list[Contributor]  # largest absolute change first; totals cover every row, not just these
 
 
+class DailySeries(BaseModel):
+    group_key: str
+    currency: str
+    values: list[float]  # net cost per day, aligned with CostDailyResult.days; 0 for a day with no billing rows
+
+
+class CostDailyResult(BaseModel):
+    ok: Literal[True] = True
+    data_source: str
+    days: list[str]  # ISO dates (UTC), oldest first, complete days only
+    group_by: str
+    series: list[DailySeries]
+    truncated: bool  # more groups exist than were returned (the highest-spend groups come first)
+    bytes_billed: int
+    note: str = "Net cost = cost + credits per usage day. Per currency, never summed across currencies."
+
+
 class CostChangeResult(BaseModel):
     ok: Literal[True] = True
     data_source: str

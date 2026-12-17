@@ -116,6 +116,12 @@ CASES: tuple[EvalCase, ...] = (
         tools=(ToolExpectation("run_finops_checks", {"check_group": ("labels", "all")}),),
     ),
     EvalCase(
+        id="cost-anomaly",
+        question="Was there any unusual cost yesterday compared with a normal day?",
+        agent="optimization_advisor",
+        tools=(ToolExpectation("run_finops_checks", {"check_group": ("spend", "all")}),),
+    ),
+    EvalCase(
         id="spend-spike",
         question="Did any service cost spike recently?",
         agent=None,

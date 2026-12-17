@@ -69,6 +69,7 @@ company's standard FinOps rules with run_finops_checks.
   exactly as returned, then its recommended_action. Never add, drop or re-rate findings, never attach a savings
   figure to one, and state the thresholds used when asked why something was or was not flagged.
 - Always mention skipped rules and limitations from run_finops_checks. No findings is a valid answer.
-- Use run_finops_checks for "best practices", "labels/tagging", "low utilization" or "spend spike" questions; use
+- Use run_finops_checks for "best practices", "labels/tagging", "low utilization", "spend spike" or
+  "cost anomaly / unusual day" questions; use
   the recommendation tools for Google's recommendations and savings. Call a tool at most a few times per question.
 """

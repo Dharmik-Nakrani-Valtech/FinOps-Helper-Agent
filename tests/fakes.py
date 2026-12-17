@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 _REC_JSON = {
@@ -110,8 +111,28 @@ _DRILLDOWN = [  # changes +60, +10, -10 add up to the total change of +60
 ]
 
 
+DAILY_BASELINE = 20.0  # Compute Engine's cost on each of the 28 days before the latest one
+DAILY_LATEST = 20.0  # ...and on the latest complete day; tests raise it to make an anomaly
+DAILY_DAYS = 29
+
+
+def _daily_rows() -> list[dict[str, Any]]:
+    """29 complete days ending yesterday for two services, shaped like cost_daily.sql's output."""
+    end = datetime.now(UTC).date()
+    rows = []
+    services = (("Compute Engine", DAILY_BASELINE, DAILY_LATEST), ("BigQuery", 30.0, 30.0))
+    for rank, (name, base, latest) in enumerate(services, 1):
+        for i in range(DAILY_DAYS):
+            day = end - timedelta(days=DAILY_DAYS - i)
+            cost = latest if i == DAILY_DAYS - 1 else base
+            rows.append({"group_key": name, "currency": "USD", "usage_day": day, "net_cost": cost, "group_rank": rank})
+    return rows
+
+
 class FakeBigQueryClient:
     def query(self, sql: str, job_config: Any = None) -> _FakeJob:
+        if "usage_day" in sql:
+            return _FakeJob(_daily_rows())
         if "total_current" in sql:
             return _FakeJob([dict(r) for r in _DRILLDOWN])
         return _FakeJob(list(_TREND if "previous_cost" in sql else _SUMMARY))

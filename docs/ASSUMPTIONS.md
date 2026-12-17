@@ -117,6 +117,19 @@ never a savings figure. Not yet exercised against a real project (unit tests use
   with the Valtech FinOps owner). BigQuery concentration is covered by SPEND-002 whenever BigQuery is the top service.
   Tested with doubles only. Credits include every credit type in the export, so a promotional credit and a committed use
   discount credit look the same here.
+- **R10 (2026-12-17)** Added SPEND-004, cost anomaly detection, in the spend group. A fixed template
+  (`sql/cost_daily.sql`, tool `get_daily_cost_series`, not given to the model) returns net cost per day for the 25
+  highest-spend services over the latest 29 complete days. The rule compares the latest day with the group's own typical
+  day (median of the 28 days before it) and flags it when the excess is at least `min_amount` AND at least
+  `anomaly_score` (default 4) robust spreads (1.4826 x median absolute deviation, never below 5% of the typical day).
+  Median and MAD are used so earlier spikes do not hide a new one. Groups with fewer than 14 active baseline days are
+  skipped (SPEND-001 covers new spend); only increases are flagged. The score, the 28-day baseline and the 5% floor are
+  common statistical starting points, NOT approved Valtech values (VERIFY with the FinOps owner; env
+  `FINOPS_ANOMALY_SCORE`, per-project override `anomaly_score`). Known limits: no weekday/weekend model (a weekend-heavy
+  workload can look anomalous on its busy days); only the latest day is judged, so a spike seen the day before is not
+  repeated, and the newest day's export rows can still be arriving (an under-count only hides, never invents, an
+  anomaly). `ORDER BY`, `IS NOT DISTINCT FROM` and the day bucketing in `cost_daily.sql` are untested against a real
+  billing export (doubles only). It overlaps SPEND-001 when a weekly rise is driven by one big day; both can fire.
 - **R9 (2026-12-15)** Still NOT added, because their data is unverified (R4): unattached disks, unused IPs, old
   snapshots, buckets without lifecycle rules, commitment (CUD) coverage. Adding them means checking that
   `searchAllResources` returns the needed attributes (e.g. disk `users`, bucket lifecycle) on a real project first.
@@ -260,18 +273,21 @@ NO security review yet: get one from the Valtech security owner before enabling 
 - **A2 Privacy** Recognition is done by the browser's speech service, not this app. In some browsers (Chrome is the known
   case) the audio goes to the vendor's cloud; I did not verify each browser. The page says so. The app never receives audio,
   only the text of a question. Valtech should confirm whether speaking client questions this way is acceptable; if not,
-  remove the Voice button (the `hidden` handling at the top of the voice block).
-- **A3 Modes.** One "Voice" button starts a hands-free conversation immediately (listen, send, read the answer, listen again).
-  While it runs a popup in the corner shows the state: a pulsing microphone while listening (with the words heard so far),
-  then sending (with Cancel), thinking, and speaking. The popup is outside the tabs, so it stays visible if you switch tab.
-  There is no separate dictation button any more. "Read answers aloud" (off by default, remembered in `localStorage`)
-  still reads typed questions' answers.
-- **A4 Cost and safety limits of the conversation mode.** Each spoken question is a model call, so: an explicit start, a
-  2.5 second grace period before every send (Cancel button or Escape discards it), at most 10 questions per conversation,
-  it ends after 2 quiet listening rounds, and on any recognition error. It never listens while speaking (no echo). The chat
-  rate limit (`FINOPS_CHAT_RATE`) still applies. Spoken question text appears in the chat log like a typed one.
-- **A5 Voice commands.** Only a whole utterance counts: "stop" (end), "cancel" or "never mind" (discard), "repeat" or "say
-  that again" (re-read the last answer). A question that merely contains "stop" is sent as a question. English phrases only.
+  remove the Call button (the `hidden` handling at the top of the voice block).
+- **A3 It works like a phone call.** One "Call" button (shown only when the browser can both listen and speak) rings
+  (short tones from the browser's audio, no files), the assistant greets you aloud, then you simply talk and it answers
+  aloud until you hang up. A call card in the corner shows the state (calling, listening with a pulsing microphone and the
+  words heard so far, thinking, speaking, muted), a call timer, Mute, Skip (cuts the assistant off, only while it speaks)
+  and End call. The card is outside the tabs, so it stays visible if you switch tab. There is no separate dictation button.
+  "Read answers aloud" (off by default, remembered in `localStorage`) still applies to typed questions.
+- **A4 Cost and safety limits.** Each spoken question is a model call and, like a real call, there is NO review or cancel
+  step before it is sent (the earlier 2.5 second window was removed on request); a misheard question is still asked. So: an
+  explicit start by clicking Call, at most 20 questions and 15 minutes per call, "Are you still there?" after one silence
+  and a spoken goodbye plus hang-up after two, hang-up on any recognition error, Escape or End call always hangs up, and the
+  assistant never listens while speaking (no echo). The chat rate limit (`FINOPS_CHAT_RATE`) still applies. Spoken questions
+  appear in the chat log like typed ones. Talking over the assistant (barge-in) is not supported; use Skip.
+- **A5 Voice commands.** Only a whole utterance counts: "goodbye", "hang up", "end call" or "stop" (hang up), "never mind"
+  (ignored, nothing is asked), "repeat" or "say that again" (re-read the last answer). A question that merely contains "stop" is sent as a question. English phrases only.
 - **A6 Speech text.** Markdown, code blocks, table pipes and the `Source:` line are not spoken (tables become comma-separated
   cells); at most 1500 characters are read, then "The rest of the answer is on screen." Sources stay on screen only. Numbers
   and currency are read by the browser's voice and may sound odd. A voice list and speed (0.7 to 1.5) are offered, filtered to

@@ -14,7 +14,7 @@ from .. import rules
 from ..audit import log_tool_call
 from ..models import Finding, RuleCheckResult, SkippedRules, ToolError
 from .assets import MAX_INVENTORY, get_inventory
-from .billing import get_cost_summary, get_cost_trend
+from .billing import get_cost_summary, get_cost_trend, get_daily_cost_series
 from .metrics import MAX_RESULTS as METRICS_MAX_RESULTS
 from .metrics import get_resource_metrics
 
@@ -37,7 +37,8 @@ def run_finops_checks(check_group: str = "all") -> dict[str, Any]:
     Args:
         check_group: One of "all", "labels" (missing required labels on resources and on spend),
             "utilization" (VMs and Cloud SQL instances with persistently low CPU), "spend" (sharp or new
-            cost increases against the previous week, one service dominating the bill, heavy credit use).
+            cost increases against the previous week, one service dominating the bill, heavy credit use, a day
+            whose cost is far above the service's typical day).
 
     Returns findings (rule_id, title, severity, confidence, evidence, recommended_action, source), the
     thresholds used, rules that could not run, and limitations; or {"ok": false, "error_code", "message"}.
@@ -112,6 +113,15 @@ def run_finops_checks(check_group: str = "all") -> dict[str, Any]:
         if summary is not None:
             findings += rules.check_spend_concentration(summary, th.concentration_pct, th.min_amount)
             findings += rules.check_credit_dependence(summary, th.credits_pct, th.min_amount)
+        series = fetch(("SPEND-004",), get_daily_cost_series("service"))
+        if series is not None:
+            findings += rules.check_cost_anomalies(series, th.anomaly_score, th.min_amount)
+            if series["truncated"]:
+                limitations.append("Anomaly check: more than 25 services exist; the 25 with most spend were checked.")
+            limitations.append(
+                "Anomaly check judges only the latest complete day against the median of the 28 days before it; "
+                "weekly patterns are not modelled and the newest day's billing data can still be arriving."
+            )
 
     sources = sorted({f.source for f in findings})
     result = RuleCheckResult(

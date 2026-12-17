@@ -13,9 +13,11 @@ from ..models import (
     ChangeBreakdown,
     Contributor,
     CostChangeResult,
+    CostDailyResult,
     CostRow,
     CostSummaryResult,
     CostTrendResult,
+    DailySeries,
     TimeRange,
     ToolError,
     TrendRow,
@@ -42,6 +44,8 @@ _DIMENSION_NAMES = {"service": "service", "project": "project", "sku": "SKU"}
 EXPLAIN_TOP = 5  # contributors returned per breakdown
 EXPLAIN_FETCH = 25  # rows read per query; totals come from a window function, so they cover every row
 VALUE_MAX_LEN = 200
+DAILY_SERIES_DAYS = 29  # the latest day plus a 28-day baseline for the anomaly rule
+MAX_SERIES_DAYS = 60
 
 
 def _today() -> date:
@@ -240,6 +244,59 @@ def get_cost_trend(group_by: str, window: str = "week_over_week", label_key: str
         group_by=group_by,
         rows=trend_rows,
         truncated=len(rows) > MAX_ROWS,
+        bytes_billed=billed,
+    ).model_dump(mode="json")
+
+
+def get_daily_cost_series(group_by: str, days: int = DAILY_SERIES_DAYS) -> dict[str, Any]:
+    """Net cost per day for the highest-spend services, projects or SKUs, over the latest complete days.
+
+    Used by the anomaly rule (SPEND-004); it is not given to the model. Days with no billing rows are 0.
+
+    Args:
+        group_by: One of "service", "project", "sku".
+        days: How many complete days, ending yesterday (UTC), 7 to 60.
+
+    Returns days (oldest first) and one zero-filled series per group, highest total first, capped at 25 groups.
+    """
+    if group_by not in ("service", "project", "sku"):
+        return _err("INVALID_PARAM", "group_by must be one of ['project', 'service', 'sku']")
+    if isinstance(days, bool) or not isinstance(days, int) or not 7 <= days <= MAX_SERIES_DAYS:
+        return _err("INVALID_PARAM", f"days must be an integer between 7 and {MAX_SERIES_DAYS}")
+    settings = load_settings()
+    end_excl = _today()  # data is complete through yesterday
+    start = end_excl - timedelta(days=days)
+    params = [
+        bigquery.ScalarQueryParameter("start_ts", "TIMESTAMP", _ts(start)),
+        bigquery.ScalarQueryParameter("end_ts", "TIMESTAMP", _ts(end_excl)),
+        bigquery.ScalarQueryParameter("group_limit", "INT64", MAX_ROWS + 1),
+    ]
+    outcome = run_query(
+        tool="get_daily_cost_series",
+        settings=settings,
+        sql=render_sql("cost_daily", settings, "start_ts", _GROUP_EXPRS[group_by]),
+        params=params,
+        audit_params={"start": start, "end": end_excl, "group_by": group_by, "days": days},
+    )
+    if isinstance(outcome, ToolError):
+        return outcome.model_dump(mode="json")
+    rows, billed = outcome
+    day_list = [(start + timedelta(days=i)).isoformat() for i in range(days)]
+    index = {d: i for i, d in enumerate(day_list)}
+    series: dict[tuple[int, str, str], list[float]] = {}
+    for r in rows:
+        rank = int(r["group_rank"])
+        i = index.get(str(r["usage_day"]))
+        if rank > MAX_ROWS or i is None:  # the extra group only shows that more exist; stray days are ignored
+            continue
+        values = series.setdefault((rank, str(r["group_key"]), str(r["currency"])), [0.0] * days)
+        values[i] += float(r["net_cost"] or 0)
+    return CostDailyResult(
+        data_source=_source(settings),
+        days=day_list,
+        group_by=group_by,
+        series=[DailySeries(group_key=k, currency=c, values=v) for (_, k, c), v in sorted(series.items())],
+        truncated=any(int(r["group_rank"]) > MAX_ROWS for r in rows),
         bytes_billed=billed,
     ).model_dump(mode="json")
 

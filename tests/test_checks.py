@@ -15,6 +15,7 @@ _THRESHOLD_VARS = (
     "FINOPS_SPIKE_PCT",
     "FINOPS_CONCENTRATION_PCT",
     "FINOPS_CREDITS_PCT",
+    "FINOPS_ANOMALY_SCORE",
     "FINOPS_MIN_AMOUNT",
 )
 
@@ -281,11 +282,76 @@ def test_credit_dependence_uses_credits_over_gross_per_currency():
 
 def test_spend_group_runs_the_new_spend_rules(env):
     out = checks.run_finops_checks("spend")
-    assert out["rules_run"] == ["SPEND-001", "SPEND-002", "SPEND-003"]
+    assert out["rules_run"] == ["SPEND-001", "SPEND-002", "SPEND-003", "SPEND-004"]
     env.setenv("FINOPS_CONCENTRATION_PCT", "50")
     assert _rule_ids(checks.run_finops_checks("spend")) == ["SPEND-002"]  # Compute Engine is 50.5% of net spend
     env.setenv("FINOPS_CREDITS_PCT", "5")
     assert _rule_ids(checks.run_finops_checks("spend")) == ["SPEND-002", "SPEND-003"]  # 120 of 2300 gross is 5.2%
+
+
+# ---- SPEND-004: daily cost anomalies ----------------------------------------------------------------------
+
+
+def _daily(values_by_group, currency="USD", n=29, truncated=False):
+    days = [f"2026-11-{d:02d}" if d <= 30 else f"2026-12-{d - 30:02d}" for d in range(1, n + 1)]
+    return {
+        "data_source": "BigQuery billing export (test)",
+        "days": days,
+        "truncated": truncated,
+        "series": [{"group_key": k, "currency": currency, "values": v} for k, v in values_by_group.items()],
+    }
+
+
+def test_anomaly_flags_a_day_far_above_the_typical_day():
+    s = _daily({"Compute Engine": [20.0] * 28 + [90.0]})
+    [f] = rules.check_cost_anomalies(s, 4.0, 50.0)
+    assert f.rule_id == "SPEND-004" and f.resource == "Compute Engine" and f.confidence == "medium"
+    assert "90.00 USD" in f.evidence[0] and "typical day of 20.00 USD" in f.evidence[0] and "+70.00" in f.evidence[0]
+    assert "4.5x" in f.title
+    assert "2026-11-01 to 2026-11-28" in f.evidence[1]
+
+
+def test_anomaly_ignores_normal_noise_drops_and_small_amounts():
+    noisy = [18.0, 22.0] * 14  # typical 20, robust spread about 3
+    assert rules.check_cost_anomalies(_daily({"A": noisy + [26.0]}), 4.0, 0.0) == []  # under four spreads
+    assert rules.check_cost_anomalies(_daily({"A": [20.0] * 28 + [5.0]}), 4.0, 0.0) == []  # a drop is not flagged
+    assert rules.check_cost_anomalies(_daily({"A": [20.0] * 28 + [90.0]}), 4.0, 100.0) == []  # under materiality
+    assert rules.check_cost_anomalies(_daily({"A": [20.0] * 28 + [90.0]}), 100.0, 50.0) == []  # under the score
+
+
+def test_anomaly_robust_to_earlier_spikes_and_skips_young_or_sporadic_groups():
+    earlier_spikes = [20.0] * 24 + [300.0, 300.0, 300.0, 300.0]  # 4 bad days barely move median and MAD
+    assert len(rules.check_cost_anomalies(_daily({"A": earlier_spikes + [150.0]}), 4.0, 50.0)) == 1
+    new_group = [0.0] * 20 + [20.0] * 8 + [90.0]  # only 8 active baseline days: SPEND-001 covers new spend
+    sporadic = ([0.0, 20.0] * 7) + [0.0] * 14 + [90.0]  # 7 active days
+    assert rules.check_cost_anomalies(_daily({"New": new_group, "Rare": sporadic}), 4.0, 50.0) == []
+
+
+def test_anomaly_needs_a_full_window_and_orders_by_excess():
+    assert rules.check_cost_anomalies(_daily({"A": [20.0] * 19 + [90.0]}, n=20), 4.0, 50.0) == []
+    s = _daily({"Small": [20.0] * 28 + [90.0], "Big": [40.0] * 28 + [400.0]})
+    assert [f.resource for f in rules.check_cost_anomalies(s, 4.0, 50.0)] == ["Big", "Small"]
+
+
+def test_spend_check_reports_an_anomaly_from_the_billing_series(env):
+    env.setattr("fakes.DAILY_LATEST", 120.0)
+    out = checks.run_finops_checks("spend")
+    anomalies = [f for f in out["findings"] if f["rule_id"] == "SPEND-004"]
+    assert [f["resource"] for f in anomalies] == ["Compute Engine"] and "SPEND-004" in out["rules_run"]
+    assert any("latest complete day" in x for x in out["limitations"])
+    env.setenv("FINOPS_ANOMALY_SCORE", "100000")  # out of range: the whole check refuses instead of weakening
+    assert checks.run_finops_checks("spend")["error_code"] == "INVALID_CONFIG"
+
+
+def test_daily_series_tool_zero_fills_and_validates_input(env):
+    from finops_agent.tools import billing
+
+    out = billing.get_daily_cost_series("service")
+    assert out["ok"] and len(out["days"]) == 29
+    assert [s["group_key"] for s in out["series"]] == ["Compute Engine", "BigQuery"]
+    assert out["series"][0]["values"][-1] == 20.0 and not out["truncated"]
+    for bad in (("project; DROP", 29), ("service", 3), ("service", 61), ("service", True)):
+        assert billing.get_daily_cost_series(*bad)["error_code"] == "INVALID_PARAM"
 
 
 def test_overrides_beat_environment_and_defaults_and_are_validated(env):
